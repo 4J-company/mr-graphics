@@ -1,7 +1,28 @@
 diff --git a/recipes/openusd/all/conanfile.py b/recipes/openusd/all/conanfile.py
+index 2c45bd0..735a41d 100644
 --- a/recipes/openusd/all/conanfile.py
 +++ b/recipes/openusd/all/conanfile.py
-@@ -372,7 +388,7 @@
+@@ -390,11 +390,19 @@ PXR_NAMESPACE_CLOSE_SCOPE
+     def package_info(self):
+         self.cpp_info.set_property("cmake_file_name", "pxr")
+         self.cpp_info.set_property("cmake_additional_variables_prefixes", ["PXR"])
++        # Static libs still publish dllimport unless consumers define PXR_STATIC.
++        # pxrConfig.cmake (deleted above) used to inject that. Without it, MSVC
++        # looks up __imp_* and leaves GfRotation / UsdGeomGetStageUpAxis / UsdLux
++        # schema symbols unresolved (LNK2019) even when the .lib is on the link line.
++        if not self.options.shared:
++            self.cpp_info.defines.append("PXR_STATIC")
+         plugins = {p.stem for p in Path(self.package_folder, "plugin", "usd").iterdir() if p.suffix in [".so", ".dll", ".dylib"]}
+         components = self._read_build_info()["components"]
+         for name, data in components.items():
+             if name not in plugins:
+                 component = self.cpp_info.components[name]
++                if not self.options.shared:
++                    component.defines.append("PXR_STATIC")
+                 if data.get("has_usd_lib", True):
+                     component.libs = [f"usd_{name}"]
+                 component.requires = data["requires"]
+@@ -438,7 +446,7 @@ def _normalize_graphviz_lib_label(label):
      if not label or "::" in label:
          return label
      norm = label.replace("\\", "/")
@@ -10,7 +31,7 @@ diff --git a/recipes/openusd/all/conanfile.py b/recipes/openusd/all/conanfile.py
          return label
      base = Path(norm).name
      if not base:
-@@ -381,7 +397,7 @@
+@@ -447,7 +455,7 @@ def _normalize_graphviz_lib_label(label):
      m = re.match(r"^(lib.+)\.so(?:\.\d+)*$", base)
      if m:
          return m.group(1)
@@ -19,7 +40,7 @@ diff --git a/recipes/openusd/all/conanfile.py b/recipes/openusd/all/conanfile.py
          return Path(base).stem
      return label
  
-@@ -469,6 +485,10 @@
+@@ -535,6 +543,10 @@ def components_from_dotfile(dotfile, cmake_to_conan_targets):
          "Shlwapi.lib",
          "Dbghelp",
          "Dbghelp.lib",
@@ -30,7 +51,7 @@ diff --git a/recipes/openusd/all/conanfile.py b/recipes/openusd/all/conanfile.py
      }
      ext_dep_map = cmake_to_conan_targets | {
          "libICE":  "xorg::ice",
-@@ -520,6 +540,15 @@
+@@ -586,6 +598,15 @@ def components_from_dotfile(dotfile, cmake_to_conan_targets):
              return False
          return True
  
@@ -46,7 +67,7 @@ diff --git a/recipes/openusd/all/conanfile.py b/recipes/openusd/all/conanfile.py
      components = {}
      for component, deps in merged.items():
          if "::" in component or component in ext_dep_map:
-@@ -534,7 +563,16 @@
+@@ -600,7 +621,16 @@ def components_from_dotfile(dotfile, cmake_to_conan_targets):
          for dep in deps:
              if dep.endswith(".so"):
                  dep = Path(dep).stem

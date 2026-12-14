@@ -1,13 +1,11 @@
 name: Windows CI
 
-# Disabled until Windows can be run locally. Manual dispatch only,
-# so a push or PR does not start this workflow.
 on:
   workflow_dispatch:
-  # push:
-  #   branches: [ "master", "develop" ]
-  # pull_request:
-  #   branches: [ "master", "develop" ]
+  push:
+    branches: [ "master", "develop" ]
+  pull_request:
+    branches: [ "master", "develop" ]
 
 jobs:
   build:
@@ -38,6 +36,13 @@ jobs:
         restore-keys: |
           ${{ runner.os }}-cpm-a
 
+    # Git bash on the runner is started with --noprofile, and current
+    # windows-latest images do not ship unzip on that PATH. setup-vulkan-sdk
+    # unpacks ninja with unzip on a cache miss (exit 127).
+    - name: Install unzip
+      shell: pwsh
+      run: choco install unzip -y --no-progress
+
     # Download VulkanAPI
     - name: Setup Vulkan
       uses: humbletim/setup-vulkan-sdk@523828e49cd4afabce369c39c7ee6543a2b7a735
@@ -61,13 +66,18 @@ jobs:
     - name: Setup local Conan index
       shell: bash
       run: |
-        git clone --depth 1 https://github.com/4J-company/conan-center-index.git
+        # Outside the source tree. Root CMakeLists globs every *.cpp under the
+        # workspace, so an in-tree clone compiles recipe test_package sources
+        # into mr-graphics-lib (fastgltf/core.hpp missing, C1083).
+        CCI_DIR="${RUNNER_TEMP}/conan-center-index"
+        rm -rf "${CCI_DIR}"
+        git clone --depth 1 https://github.com/4J-company/conan-center-index.git "${CCI_DIR}"
         # TODO: upstream into 4J-company/conan-center-index (recipes/openusd/all/conanfile.py)
         # and delete this patch. Local apply is a one-run workaround.
         # Windows graphviz labels import libs as *.lib. Stem them, map usd_<target>.lib
         # back to the CMake target, and treat Dbghelp/Shlwapi/Ws2_32 as system libs.
-        git -C conan-center-index apply "${GITHUB_WORKSPACE}/.github/patches/openusd-windows-system-libs.patch"
-        conan remote add 4J-company ./conan-center-index --type local-recipes-index
+        git -C "${CCI_DIR}" apply "${GITHUB_WORKSPACE}/.github/patches/openusd-windows-system-libs.patch"
+        conan remote add 4J-company "${CCI_DIR}" --type local-recipes-index
 
     - name: Build
       shell: pwsh
