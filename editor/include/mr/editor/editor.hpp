@@ -7,6 +7,7 @@
 #include "mr/editor/panel.hpp"
 #include "mr/editor/render_options_panel.hpp"
 #include "mr/editor/stats_panel.hpp"
+#include "mr/editor/transform_gizmo.hpp"
 
 #include "renderer/window/presenter.hpp"
 
@@ -34,16 +35,25 @@ public:
 
   StatsPanel & create_stats_panel();
   RenderOptionsPanel & create_render_options_panel();
+  TransformGizmo & create_transform_gizmo();
 
   void remove(Panel &panel);
+  void remove_transform_gizmo();
 
   // Builds ImGui widgets from public engine state and publishes draw data
   // through OverlayHooks for the upcoming light/overlay pass.
-  void update(mr::graphics::RenderContext &render_context);
+  // Optional gizmo matrices: view = camera.perspective(), proj = camera.frustum().
+  void update(mr::graphics::RenderContext &render_context,
+              const mr::Matr4f *gizmo_view = nullptr,
+              const mr::Matr4f *gizmo_proj = nullptr,
+              mr::Matr4f *gizmo_matrix = nullptr);
 
   // Central dock-node rect for the 3D scene (window-local). Updated each update().
   // Apply to Presenter::scene_viewport() before render().
   mr::graphics::SceneViewport scene_viewport() const noexcept { return _scene_viewport; }
+
+  TransformGizmo * transform_gizmo() noexcept { return _transform_gizmo.get(); }
+  const TransformGizmo * transform_gizmo() const noexcept { return _transform_gizmo.get(); }
 
   mr::graphics::OverlayHooks & hooks() noexcept { return *_hooks; }
   const mr::graphics::OverlayHooks & hooks() const noexcept { return *_hooks; }
@@ -59,6 +69,7 @@ private:
 
   mr::graphics::OverlayHooks *_hooks = nullptr;
   std::vector<std::unique_ptr<Panel>> _panels;
+  std::unique_ptr<TransformGizmo> _transform_gizmo;
   mr::graphics::SceneViewport _scene_viewport {};
   bool _imgui_initialized = false;
 };

@@ -14,8 +14,8 @@ inline namespace graphics {
   class OverlayHooks {
   public:
     using RecordCallback = std::function<void(vk::CommandBuffer command_buffer, Extent surface_extent)>;
-    // Called after widgets are recorded and before the dynamic rendering pass ends.
-    // Reserved for future manipulators (e.g. ImGuizmo) without changing the hook shape.
+    // Called after the ImGui record callback and before the dynamic rendering pass ends.
+    // For custom Vulkan overlay draws. ImGuizmo itself records into ImGui draw lists during Editor::update.
     using ExtensionCallback = std::function<void(vk::CommandBuffer command_buffer, Extent surface_extent)>;
 
   private:

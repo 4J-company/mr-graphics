@@ -7,6 +7,7 @@
 #include <imgui_internal.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
+#include <ImGuizmo.h>
 
 #include "renderer/window/overlay_hooks.hpp"
 #include "renderer/window/render_context.hpp"
@@ -264,11 +265,24 @@ mr::editor::RenderOptionsPanel & mr::editor::Editor::create_render_options_panel
   return ref;
 }
 
+mr::editor::TransformGizmo & mr::editor::Editor::create_transform_gizmo()
+{
+  if (!_transform_gizmo) {
+    _transform_gizmo = std::make_unique<TransformGizmo>();
+  }
+  return *_transform_gizmo;
+}
+
 void mr::editor::Editor::remove(Panel &panel)
 {
   std::erase_if(_panels, [&](const std::unique_ptr<Panel> &candidate) {
     return candidate.get() == &panel;
   });
+}
+
+void mr::editor::Editor::remove_transform_gizmo()
+{
+  _transform_gizmo.reset();
 }
 
 void mr::editor::Editor::draw_panels(mr::graphics::RenderContext &render_context)
@@ -278,17 +292,26 @@ void mr::editor::Editor::draw_panels(mr::graphics::RenderContext &render_context
   }
 }
 
-void mr::editor::Editor::update(mr::graphics::RenderContext &render_context)
+void mr::editor::Editor::update(mr::graphics::RenderContext &render_context,
+                                const mr::Matr4f *gizmo_view,
+                                const mr::Matr4f *gizmo_proj,
+                                mr::Matr4f *gizmo_matrix)
 {
   ImGui_ImplVulkan_NewFrame();
   ImGui_ImplGlfw_NewFrame();
   ImGui::NewFrame();
+  ImGuizmo::BeginFrame();
 
   draw_dockspace();
   draw_panels(render_context);
 
+  if (_transform_gizmo && gizmo_view != nullptr && gizmo_proj != nullptr && gizmo_matrix != nullptr) {
+    _transform_gizmo->on_update(_scene_viewport, *gizmo_view, *gizmo_proj, *gizmo_matrix);
+  }
+
   ImGui::Render();
 
   const ImGuiIO &io = ImGui::GetIO();
-  _hooks->set_want_capture_input(io.WantCaptureKeyboard, io.WantCaptureMouse);
+  const bool gizmo_blocks_mouse = _transform_gizmo && _transform_gizmo->using_gizmo();
+  _hooks->set_want_capture_input(io.WantCaptureKeyboard, io.WantCaptureMouse || gizmo_blocks_mouse);
 }

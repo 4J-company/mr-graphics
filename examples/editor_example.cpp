@@ -35,15 +35,26 @@ int main(int argc, const char **argv)
 
   const mr::Extent window_extent {options.width, options.height};
 
-  // Full window for the presenter; Editor drives SceneViewport from the dock central node.
   auto render_context = app.create_render_context(window_extent, config);
   auto scene = render_context->create_scene();
   scene->create_directional_light(mr::Norm3f(1, 1, -1));
   scene->create_directional_light(mr::Norm3f(-1, 1, -1));
 
+  mr::ModelHandle gizmo_model;
+  mr::Matr4f gizmo_transform = mr::Matr4f::identity();
   for (const auto &model_path : options.models) {
-    scene->create_model(model_path);
+    auto model = scene->create_model(model_path);
+    if (!gizmo_model) {
+      gizmo_model = model;
+      gizmo_transform = model->transform(0);
+    }
   }
+
+  // Pull the camera back so the first model and its gizmo are visible.
+  scene->camera().cam().set(
+    mr::Vec3f(2.5f, 2.0f, 4.0f),
+    mr::Vec3f(0.f, 0.f, 0.f),
+    mr::Norm3f(mr::unchecked, mr::axis::y));
 
   auto window = render_context->create_window(window_extent);
 
@@ -51,15 +62,22 @@ int main(int argc, const char **argv)
   auto editor = mr::editor::Editor::create(*hooks);
   editor->create_stats_panel();
   editor->create_render_options_panel();
+  editor->create_transform_gizmo();
 
-  std::println("mr-editor example: docking shell; scene viewport follows central dock node");
+  std::println("mr-editor example: docking shell + ImGuizmo (W/E/R translate/rotate/scale)");
 
   while (not window->window().shouldClose().value) {
     vkfw::pollEvents();
     window->update_state();
 
-    editor->update(*render_context);
+    const auto &view = scene->camera().cam().perspective();
+    const auto &proj = scene->camera().cam().frustum();
+    editor->update(*render_context, &view, &proj, gizmo_model ? &gizmo_transform : nullptr);
     window->scene_viewport(editor->scene_viewport());
+
+    if (gizmo_model && editor->transform_gizmo() && editor->transform_gizmo()->edited()) {
+      scene->update_model_transform(gizmo_model, gizmo_transform, 0);
+    }
 
     const auto input = hooks->want_capture_input()
       ? std::nullopt
