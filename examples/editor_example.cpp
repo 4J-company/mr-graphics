@@ -64,7 +64,7 @@ int main(int argc, const char **argv)
   editor->create_render_options_panel();
   editor->create_transform_gizmo();
 
-  std::println("mr-editor example: docking shell + ImGuizmo (W/E/R translate/rotate/scale)");
+  std::println(stderr, "mr-editor example: docking shell + ImGuizmo (W/E/R); RMB looks, LMB manipulates");
 
   while (not window->window().shouldClose().value) {
     vkfw::pollEvents();
@@ -79,10 +79,15 @@ int main(int argc, const char **argv)
       scene->update_model_transform(gizmo_model, gizmo_transform, 0);
     }
 
-    const auto input = hooks->want_capture_input()
-      ? std::nullopt
-      : std::optional(std::reference_wrapper(window->input_state()));
-    scene->update(input);
+    // Keep keyboard camera move; only look when RMB is held so LMB gizmo drags
+    // (and plain cursor motion over the scene) do not yaw/pitch the view.
+    const bool pass_input = not hooks->want_capture_keyboard();
+    const bool mouse_look = not hooks->want_capture_mouse()
+      && window->input_state().mouse_button_pressed(vkfw::MouseButton::eRight);
+    const auto input = pass_input
+      ? std::optional(std::reference_wrapper(window->input_state()))
+      : std::nullopt;
+    scene->update(input, mouse_look);
 
     render_context->render(scene, *window);
   }

@@ -7,8 +7,8 @@
 
 namespace {
 
-// Matr4f's contiguous row storage matches GLSL/ImGuizmo column-major float[16]
-// (see FPSCamera::calculate_perspective packing + shader `proj * vec4`).
+// Flatten Matr4f [row][col] into float[16] in row-major memory order. That matches how
+// these matrices are uploaded for GLSL (and what ImGuizmo needs for this engine).
 void matr_to_gizmo(const mr::Matr4f &matrix, float out[16]) noexcept
 {
   for (int row = 0; row < 4; ++row) {
@@ -83,9 +83,9 @@ void mr::editor::TransformGizmo::on_update(const mr::graphics::SceneViewport &vi
   matr_to_gizmo(view, view16);
   matr_to_gizmo(proj, proj16);
   matr_to_gizmo(matrix, matrix16);
+  // Match Vulkan NDC Y (positive down in framebuffer) to ImGuizmo's OpenGL-style projection.
+  proj16[5] *= -1.f;
 
-  // Host window matches the scene rect so ImGuizmo has a draw list + clip rect.
-  // NoInputs: camera still receives mouse via PassthruCentralNode; ImGuizmo reads io.MousePos.
   ImGui::SetNextWindowPos(ImVec2(static_cast<float>(viewport.x), static_cast<float>(viewport.y)));
   ImGui::SetNextWindowSize(ImVec2(static_cast<float>(extent.width), static_cast<float>(extent.height)));
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.f, 0.f));
@@ -98,8 +98,8 @@ void mr::editor::TransformGizmo::on_update(const mr::graphics::SceneViewport &vi
   ImGui::PopStyleVar();
 
   ImGuizmo::SetOrthographic(false);
-  ImGuizmo::SetGizmoSizeClipSpace(0.15f);
-  ImGuizmo::SetDrawlist();
+  ImGuizmo::SetGizmoSizeClipSpace(0.2f);
+  ImGuizmo::SetDrawlist(ImGui::GetForegroundDrawList());
   ImGuizmo::SetRect(ImGui::GetWindowPos().x, ImGui::GetWindowPos().y,
                     ImGui::GetWindowWidth(), ImGui::GetWindowHeight());
 

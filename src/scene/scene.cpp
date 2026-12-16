@@ -246,7 +246,7 @@ void mr::Scene::update_model_transform(ModelHandle model,
   _is_buffers_dirty = true;
 }
 
-void mr::Scene::update(OptionalInputStateReference input_state_ref) noexcept
+void mr::Scene::update(OptionalInputStateReference input_state_ref, bool enable_mouse_look) noexcept
 {
   ASSERT(_parent != nullptr);
 
@@ -288,17 +288,19 @@ void mr::Scene::update(OptionalInputStateReference input_state_ref) noexcept
       _camera.speed(new_speed);
     }
 
-    Vec3f angular_delta {
-      input_state.mouse_pos_delta().x() / _parent->extent().width,
-      -input_state.mouse_pos_delta().y() / _parent->extent().height, // "-" to adjust for screen-space y coordinate being inverted
-      0
-    };
+    if (enable_mouse_look) {
+      Vec3f angular_delta {
+        input_state.mouse_pos_delta().x() / _parent->extent().width,
+        -input_state.mouse_pos_delta().y() / _parent->extent().height, // "-" to adjust for screen-space y coordinate being inverted
+        0
+      };
 
-    // Filter tiny cursor jitter from OS/window system to keep camera stable when idle.
-    constexpr float mouse_jitter_deadzone = 1e-4f;
-    if (std::abs(angular_delta.x()) > mouse_jitter_deadzone ||
-        std::abs(angular_delta.y()) > mouse_jitter_deadzone) {
-      _camera.turn(angular_delta);
+      // Filter tiny cursor jitter from OS/window system to keep camera stable when idle.
+      constexpr float mouse_jitter_deadzone = 1e-4f;
+      if (std::abs(angular_delta.x()) > mouse_jitter_deadzone ||
+          std::abs(angular_delta.y()) > mouse_jitter_deadzone) {
+        _camera.turn(angular_delta);
+      }
     }
 
     // camera controls
