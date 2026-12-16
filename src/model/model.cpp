@@ -19,6 +19,8 @@ constexpr mr::MaterialParameter importer2graphics(mr::importer::TextureType type
       return mr::graphics::MaterialParameter::NormalMap;
     case mr::importer::TextureType::OcclusionMap:
       return mr::graphics::MaterialParameter::OcclusionMap;
+    case mr::importer::TextureType::SpecularGlossiness:
+      return mr::graphics::MaterialParameter::EnumSize;
     default:
       ASSERT(false, "Unhandled mr::importer::TextureType", type);
       return mr::graphics::MaterialParameter::EnumSize;
@@ -70,7 +72,10 @@ mr::graphics::Model::Model(
   static auto &manager = ResourceManager<Texture>::get();
   std::for_each(std::execution::seq, model_value.meshes.begin(), model_value.meshes.end(),
     [&, this] (auto &mesh) {
-      const auto &transform = mesh.transforms[0];
+      if (mesh.transforms.empty()) {
+        MR_ERROR("Mesh {} has no transforms, skipping", mesh.name);
+        return;
+      }
 
       const size_t instance_count = mesh.transforms.size();
       const size_t instance_offset = scene._transforms_data.size();
@@ -86,7 +91,11 @@ mr::graphics::Model::Model(
         const auto &material = model_value.materials[mesh.material];
         builder.add_value(&material.constants);
         for (const auto &texture : material.textures) {
-          builder.add_texture(importer2graphics(texture.type), texture);
+          auto parameter = importer2graphics(texture.type);
+          if (parameter == mr::graphics::MaterialParameter::EnumSize) {
+            continue;
+          }
+          builder.add_texture(parameter, texture);
         }
       } else {
         mr::importer::MaterialData::ConstantBlock constant_block {
