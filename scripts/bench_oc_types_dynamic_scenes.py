@@ -13,6 +13,11 @@ frame index.
 
   ./scripts/bench_oc_types_dynamic_scenes.py default_scenes.json --preview
   ./scripts/bench_oc_types_dynamic_scenes.py default_scenes.json --dry-run
+  ./scripts/bench_oc_types_dynamic_scenes.py default_scenes.json --run-number 20 --measure-seconds 30
+
+--orbit-speed is a JSON object of scene_name -> turns_scale. The scale
+multiplies --turns (0.5 is twice slower). Keys starting with _ are ignored.
+Scene names are {scene_id}_{camera_hash8}, same as the preview filenames.
 """
 
 from __future__ import annotations
@@ -53,11 +58,12 @@ from bench_oc_types import DEFAULT_MSOC_PARAMS_CONFIG, OcVariant, load_oc_varian
 
 SAFETY_FRAMES = 20000
 MOUSE_HZ = 120
+FIRST_FRAME_TIMEOUT = 180.0
 READ_GBUF_WARNING = (
-    "Времена кадра сняты в том же прогоне, что и точность (--read-gbuf).\n"
-    "Чтение gbuffer входит в стоимость кадра. Соотношения алгоритмов по этим\n"
-    "временам смотреть можно, чистое время — нет. Отдельный --preset=perf\n"
-    "без --read-gbuf этот скрипт не делает."
+    "Frame times come from the same run as accuracy (--read-gbuf).\n"
+    "The gbuffer read is part of the frame cost. Ratios between algorithms\n"
+    "on these times are usable; absolute times are not. This script does not\n"
+    "run a separate --preset=perf pass without --read-gbuf."
 )
 
 
@@ -173,6 +179,12 @@ class _XDisplay:
         self.xtst.XTestFakeMotionEvent.argtypes = [
             ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong,
         ]
+        self.lib.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        self.lib.XInternAtom.restype = ctypes.c_ulong
+        self.lib.XSendEvent.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p,
+        ]
+        self.lib.XSendEvent.restype = ctypes.c_int
         self.dpy = self.lib.XOpenDisplay(name.encode())
         if not self.dpy:
             raise RuntimeError(f"XOpenDisplay({name}) failed")
@@ -215,6 +227,71 @@ class _XDisplay:
     def move(self, x: int, y: int) -> None:
         self.xtst.XTestFakeMotionEvent(self.dpy, 0, int(x), int(y), 0)
         self.lib.XFlush(self.dpy)
+
+    def request_close(self, win: int) -> None:
+        # WM_DELETE_WINDOW makes GLFW set shouldClose. xdotool windowclose
+        # destroys the X window instead, and the renderer then sticks in Vulkan.
+        class _XClientMessage(ctypes.Structure):
+            _fields_ = [
+                ("type", ctypes.c_int),
+                ("serial", ctypes.c_ulong),
+                ("send_event", ctypes.c_int),
+                ("display", ctypes.c_void_p),
+                ("window", ctypes.c_ulong),
+                ("message_type", ctypes.c_ulong),
+                ("format", ctypes.c_int),
+                ("data", ctypes.c_long * 5),
+            ]
+
+        ev = _XClientMessage()
+        ev.type = 33  # ClientMessage
+        ev.display = self.dpy
+        ev.window = win
+        ev.message_type = self.lib.XInternAtom(self.dpy, b"WM_PROTOCOLS", 0)
+        ev.format = 32
+        ev.data[0] = self.lib.XInternAtom(self.dpy, b"WM_DELETE_WINDOW", 0)
+        if self.lib.XSendEvent(self.dpy, win, 0, 0, ctypes.byref(ev)) == 0:
+            raise RuntimeError(f"XSendEvent(WM_DELETE_WINDOW) failed for window {win}")
+        self.lib.XFlush(self.dpy)
+
+
+def wait_rendered_frame(stats_path: Path, proc: subprocess.Popen, timeout: float) -> None:
+    """Block until stats contain the dummy record and one completed frame.
+
+    The window is mapped before the first frame finishes. A new shader variant
+    can spend that frame compiling, and closing during it leaves only the dummy stat.
+    """
+    deadline = time.perf_counter() + timeout
+    announced = False
+    while True:
+        if proc.poll() is not None:
+            raise RuntimeError(f"renderer exited before a frame was recorded (code {proc.returncode})")
+        n = 0
+        if stats_path.is_file():
+            try:
+                n = stats_path.read_text(encoding="utf-8").count('"frame_number"')
+            except OSError:
+                n = 0
+        if n >= 2:
+            return
+        if not announced and time.perf_counter() + timeout - deadline > 0.5:
+            print("  waiting for the first rendered frame", file=sys.stderr, flush=True)
+            announced = True
+        if time.perf_counter() > deadline:
+            raise RuntimeError("timed out waiting for the first rendered frame")
+        time.sleep(0.05)
+
+
+def load_stats(path: Path) -> list[dict[str, Any]]:
+    text = path.read_text(encoding="utf-8")
+    try:
+        return parse_concat_json_objects(text)
+    except json.JSONDecodeError:
+        # A killed renderer can tear the last object.
+        last = text.rfind("}")
+        if last < 0:
+            raise
+        return parse_concat_json_objects(text[: last + 1])
 
 
 def wait_window(disp: _XDisplay, proc: subprocess.Popen, timeout: float | None) -> tuple[int, int, int, int, int]:
@@ -265,19 +342,6 @@ def drive_cursor(
             time.sleep(delay)
 
 
-def close_window(display: str, win: int) -> None:
-    env = os.environ.copy()
-    env["DISPLAY"] = display
-    subprocess.run(
-        ["xdotool", "windowactivate", "--sync", str(win), "key", "--window", str(win), "Escape"],
-        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
-    )
-    subprocess.run(
-        ["xdotool", "windowclose", str(win)],
-        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
-    )
-
-
 def annotate_time(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Place each frame on a timeline built from cpu_time_ms.
 
@@ -312,6 +376,10 @@ def mean_of(records: list[dict[str, Any]], key: str) -> float:
     return sum(vals) / len(vals) if vals else float("nan")
 
 
+def mean_numbers(xs: list[float]) -> float:
+    return sum(xs) / len(xs) if xs else float("nan")
+
+
 def write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as fout:
@@ -341,8 +409,8 @@ def run_in_xvfb(
     load_timeout: float | None,
     mp4: Path | None,
 ) -> list[dict[str, Any]] | None:
-    if shutil_which("Xvfb") is None or shutil_which("xdotool") is None:
-        raise RuntimeError("need Xvfb and xdotool")
+    if shutil_which("Xvfb") is None:
+        raise RuntimeError("need Xvfb")
     display = free_display()
     width, height = display_size
     xvfb = subprocess.Popen(
@@ -363,22 +431,6 @@ def run_in_xvfb(
             raise RuntimeError(f"Xvfb failed to start\n{err.decode('utf-8', 'replace')[-400:]}")
         env = os.environ.copy()
         env["DISPLAY"] = display
-        if mp4 is not None:
-            mp4.parent.mkdir(parents=True, exist_ok=True)
-            ffmpeg = subprocess.Popen(
-                [
-                    "ffmpeg", "-y", "-loglevel", "error",
-                    "-f", "x11grab", "-draw_mouse", "0",
-                    "-framerate", "30",
-                    "-video_size", f"{width}x{height}",
-                    "-i", display,
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                    str(mp4),
-                ],
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
         stats_path.unlink(missing_ok=True)
         proc = subprocess.Popen(
             argv,
@@ -398,22 +450,57 @@ def run_in_xvfb(
         stderr_thread.start()
         disp = _XDisplay(display)
         _win, x, y, w, h = wait_window(disp, proc, load_timeout)
+        wait_rendered_frame(stats_path, proc, FIRST_FRAME_TIMEOUT)
+        if mp4 is not None:
+            # Grab only the orbit. Starting earlier records model load; leaving
+            # ffmpeg up through process shutdown pads the file with a frozen tail.
+            mp4.parent.mkdir(parents=True, exist_ok=True)
+            ffmpeg = subprocess.Popen(
+                [
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-f", "x11grab", "-draw_mouse", "0",
+                    "-framerate", "30",
+                    "-video_size", f"{width}x{height}",
+                    "-t", f"{seconds:.3f}",
+                    "-i", display,
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    str(mp4),
+                ],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         drive_cursor(disp, (x, y, w, h), seconds, turns, measure, rx_frac, ry_frac)
-        close_window(display, _win)
+        if ffmpeg is not None:
+            try:
+                ffmpeg.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                ffmpeg.send_signal(signal.SIGINT)
+                try:
+                    ffmpeg.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    ffmpeg.kill()
+            ffmpeg = None
         try:
-            proc.wait(timeout=15)
+            disp.request_close(_win)
+        except RuntimeError as exc:
+            print(f"  warning: {exc}", file=sys.stderr)
+        try:
+            proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
+            # Some variants keep presenting after WM_DELETE_WINDOW. Stats are
+            # already flushed per frame, so stop the process and keep them.
+            print("  warning: renderer kept running after close; stopped it and kept stats", file=sys.stderr)
             stop_proc(proc)
-            raise RuntimeError("renderer kept running after the window was closed")
         stderr_thread.join(timeout=2)
-        if proc.returncode not in (0, None):
+        if proc.returncode not in (0, -15, -9, None):
             err = "".join(err_parts)[-800:]
             raise RuntimeError(f"exit {proc.returncode}\n{err}")
         if mp4 is not None:
             return None
         if not stats_path.is_file():
             raise RuntimeError(f"missing {stats_path}")
-        return parse_concat_json_objects(stats_path.read_text(encoding="utf-8"))
+        return load_stats(stats_path)
     finally:
         if disp is not None:
             disp.close()
@@ -438,15 +525,49 @@ def shutil_which(name: str) -> str | None:
     return which(name)
 
 
-def log_span(scene_name: str, variant: str, rows: list[dict[str, Any]]) -> None:
+def load_orbit_scales(path: Path) -> dict[str, float]:
+    """scene_name -> multiplier on --turns. Keys starting with _ are comments."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path}: expected an object of scene_name -> turns_scale")
+    out: dict[str, float] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or key.startswith("_"):
+            continue
+        if isinstance(value, dict):
+            value = value.get("turns_scale")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{path}: {key}: turns_scale must be a positive number")
+        scale = float(value)
+        if not scale > 0:
+            raise ValueError(f"{path}: {key}: turns_scale must be positive")
+        out[key] = scale
+    return out
+
+
+def scene_turns(scene_name: str, base_turns: float, scales: dict[str, float]) -> float:
+    return base_turns * scales.get(scene_name, 1.0)
+
+
+def log_span(scene_name: str, variant: str, rows: list[dict[str, Any]], run_index: int, run_number: int) -> None:
+    tag = f"{scene_name} {variant}"
+    if run_number > 1:
+        tag += f" run {run_index + 1}/{run_number}"
     if not rows:
-        print(f"  {scene_name} {variant}: no measured frames", file=sys.stderr)
+        print(f"  {tag}: no measured frames", file=sys.stderr)
         return
     ts = [float(r["t_sec"]) for r in rows]
     print(
-        f"  {scene_name} {variant}: frames={len(rows)} t=[{min(ts):.3f}, {max(ts):.3f}]",
+        f"  {tag}: frames={len(rows)} t=[{min(ts):.3f}, {max(ts):.3f}]",
         file=sys.stderr,
     )
+
+
+def frame_log_name(scene_name: str, variant: str, run_index: int, run_number: int) -> str:
+    if run_number == 1:
+        return f"{scene_name}__{variant}.jsonl"
+    width = max(2, len(str(run_number - 1)))
+    return f"{scene_name}__{variant}__r{run_index:0{width}d}.jsonl"
 
 
 def main() -> int:
@@ -462,11 +583,20 @@ def main() -> int:
     p.add_argument("--bench-instances-number", type=int, default=None)
     p.add_argument("--warmup-seconds", type=float, default=2.0)
     p.add_argument("--measure-seconds", type=float, default=8.0)
+    p.add_argument("--run-number", type=int, default=1, help="Repeats per scene and variant. Summary is the mean of per-run means")
     p.add_argument("--turns", type=float, default=2.5, help="Cursor revolutions during the measure window")
+    p.add_argument(
+        "--orbit-speed",
+        type=Path,
+        default=None,
+        help="JSON of scene_name -> turns_scale (multiplies --turns; 0.5 is twice slower). "
+        "Path or name under bench_configs/",
+    )
     p.add_argument("--rx-frac", type=float, default=0.18)
     p.add_argument("--ry-frac", type=float, default=0.12)
     p.add_argument("--timeout", type=float, default=None, help="Seconds to wait for the window, including model load")
     p.add_argument("--preview", action="store_true", help="Also record the xvfb window of one hiz run")
+    p.add_argument("--preview-only", action="store_true", help="Record the preview and skip the measured runs")
     p.add_argument("--preview-variant", default="hiz")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
@@ -476,6 +606,9 @@ def main() -> int:
     if not (args.warmup_seconds >= 0 and args.measure_seconds > 0 and args.turns > 0):
         print("Error: warmup >= 0, measure > 0, turns > 0", file=sys.stderr)
         return 1
+    if args.run_number < 1:
+        print("Error: --run-number must be >= 1", file=sys.stderr)
+        return 1
     if args.rx_frac < 0 or args.ry_frac < 0:
         print("Error: orbit radii must be non-negative", file=sys.stderr)
         return 1
@@ -484,38 +617,58 @@ def main() -> int:
         scenes_path = resolve_bench_config(args.config)
         scenes = load_scenes(scenes_path)
         variants = load_oc_variants(args.msoc_params_config.resolve())
+        orbit_scales: dict[str, float] = {}
+        orbit_speed_path: Path | None = None
+        if args.orbit_speed is not None:
+            orbit_speed_path = resolve_bench_config(args.orbit_speed)
+            orbit_scales = load_orbit_scales(orbit_speed_path)
     except (OSError, json.JSONDecodeError, ValueError, TypeError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
 
+    if args.preview_only:
+        args.preview = True
     by_name = {v.name: v for v in variants}
     if args.preview and args.preview_variant not in by_name:
         print(f"Error: --preview-variant {args.preview_variant!r} is not a known oc variant", file=sys.stderr)
         return 1
 
-    yellow(READ_GBUF_WARNING)
+    if not args.preview_only:
+        yellow(READ_GBUF_WARNING)
     limit = args.warmup_seconds + args.measure_seconds
     names = ", ".join(v.name for v in variants)
+    scene_names = [
+        f"{scene.scene_id}_{camera_hash8(scene.scene_id, scene.camera)}" for scene in scenes
+    ]
+    unknown_speed = sorted(set(orbit_scales) - set(scene_names))
+    if unknown_speed:
+        yellow("orbit-speed keys match no scene: " + ", ".join(unknown_speed))
+    speed_note = f", orbit-speed={orbit_speed_path.name}" if orbit_speed_path is not None else ""
     print(
         f"dynamic oc bench: {len(variants)} variants ({names}), "
-        f"warmup={args.warmup_seconds}s measure={args.measure_seconds}s turns={args.turns}, "
+        f"warmup={args.warmup_seconds}s measure={args.measure_seconds}s turns={args.turns}{speed_note}, "
+        f"runs={args.run_number}, "
         f"cursor via XTest, scenes={scenes_path.name}, preview={args.preview}",
         file=sys.stderr,
     )
 
     if args.dry_run:
         assets = args.assets_base.resolve()
-        for scene in scenes:
+        for scene, scene_name in zip(scenes, scene_names, strict=True):
             model = resolve_model_path(scene, assets)
             w, h = parse_resolution(scene, args.resolution)
-            for variant in variants:
-                argv, _exe = variant_argv(args, scene, model, variant, "accuracy")
-                print(
-                    f"  # Xvfb {w}x{h}, XTest ellipse {args.turns} turns "
-                    f"over {args.measure_seconds}s measure, total {limit}s, then Escape",
-                    file=sys.stderr,
-                )
-                print_cmd(argv)
+            turns = scene_turns(scene_name, args.turns, orbit_scales)
+            print(f"scene {scene_name} turns={turns:g}", file=sys.stderr)
+            if not args.preview_only:
+                for variant in variants:
+                    argv, _exe = variant_argv(args, scene, model, variant, "accuracy")
+                    print(
+                        f"  # Xvfb {w}x{h}, XTest ellipse {turns:g} turns "
+                        f"over {args.measure_seconds}s measure, total {limit}s, "
+                        f"repeated {args.run_number} times, then WM_DELETE_WINDOW",
+                        file=sys.stderr,
+                    )
+                    print_cmd(argv)
             if args.preview:
                 argv, _exe = variant_argv(args, scene, model, by_name[args.preview_variant], "perf")
                 print("  # preview: same cursor, ffmpeg x11grab, stats discarded", file=sys.stderr)
@@ -532,14 +685,20 @@ def main() -> int:
         "warmup_seconds": args.warmup_seconds,
         "measure_seconds": args.measure_seconds,
         "orbit_turns": args.turns,
+        "orbit_speed": str(orbit_speed_path) if orbit_speed_path is not None else None,
+        "orbit_turns_by_scene": {
+            name: scene_turns(name, args.turns, orbit_scales) for name in scene_names
+        },
         "rx_frac": args.rx_frac,
         "ry_frac": args.ry_frac,
         "limit_seconds": limit,
+        "run_number": args.run_number,
         "mouse": "xtest",
         "variants": [v.name for v in variants],
         "preview": args.preview,
         "preview_variant": args.preview_variant if args.preview else None,
-        "note": "gpu_rendering_time_ms is from the --read-gbuf run; t_sec is summed cpu_time_ms",
+        "note": "gpu_rendering_time_ms is from the --read-gbuf run; t_sec is summed cpu_time_ms; "
+        "summary means are the mean of per-run means",
     }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
@@ -554,6 +713,7 @@ def main() -> int:
                 "mean_gpu_rendering_time_ms",
                 "mean_occlusion_culling_accuracy",
                 "n_frames",
+                "n_runs",
             ],
         )
         writer.writeheader()
@@ -561,42 +721,60 @@ def main() -> int:
         for scene in scenes:
             model = resolve_model_path(scene, assets)
             scene_name = f"{scene.scene_id}_{camera_hash8(scene.scene_id, scene.camera)}"
+            turns = scene_turns(scene_name, args.turns, orbit_scales)
             size = parse_resolution(scene, args.resolution)
-            print(f"scene {scene_name}", file=sys.stderr)
-            for variant in variants:
-                argv, exe = variant_argv(args, scene, model, variant, "accuracy")
-                print_cmd(argv)
-                try:
-                    raw = run_in_xvfb(
-                        argv, exe, size, limit, args.turns, args.measure_seconds,
-                        args.rx_frac, args.ry_frac, args.timeout, None,
-                    )
-                except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
-                    print(f"Error: {scene_name} {variant.name}: {e}", file=sys.stderr)
-                    return 1
-                assert raw is not None
-                timed = annotate_time(raw)
-                if not timed:
-                    print(f"Error: {scene_name} {variant.name}: no frame stats", file=sys.stderr)
-                    return 1
-                rows = measured_records(timed, args.warmup_seconds, args.measure_seconds)
-                if not rows:
-                    print(f"Error: {scene_name} {variant.name}: no frames inside the measure window", file=sys.stderr)
-                    return 1
-                if len(timed) >= SAFETY_FRAMES - 2:
-                    yellow(f"{scene_name} {variant.name}: упёрлись в {SAFETY_FRAMES} кадров, окно не закрылось вовремя")
-                write_jsonl(frames_dir / f"{scene_name}__{variant.name}.jsonl", timed)
-                log_span(scene_name, variant.name, rows)
-                writer.writerow({
-                    "scene_name": scene_name,
-                    "oc_type": variant.name,
-                    "mean_gpu_rendering_time_ms": format_csv_numeric(mean_of(rows, "gpu_rendering_time_ms")),
-                    "mean_occlusion_culling_accuracy": format_csv_numeric(
-                        mean_of(rows, "occlusion_culling_accuracy")
-                    ),
-                    "n_frames": str(len(rows)),
-                })
-                summary_file.flush()
+            print(f"scene {scene_name} turns={turns:g}", file=sys.stderr)
+            if not args.preview_only:
+                for variant in variants:
+                    argv, exe = variant_argv(args, scene, model, variant, "accuracy")
+                    print_cmd(argv)
+                    gpu_means: list[float] = []
+                    acc_means: list[float] = []
+                    frame_counts: list[int] = []
+                    for run_index in range(args.run_number):
+                        try:
+                            raw = run_in_xvfb(
+                                argv, exe, size, limit, turns, args.measure_seconds,
+                                args.rx_frac, args.ry_frac, args.timeout, None,
+                            )
+                        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+                            print(f"Error: {scene_name} {variant.name} run {run_index + 1}: {e}", file=sys.stderr)
+                            return 1
+                        assert raw is not None
+                        timed = annotate_time(raw)
+                        if not timed:
+                            print(f"Error: {scene_name} {variant.name} run {run_index + 1}: no frame stats", file=sys.stderr)
+                            return 1
+                        rows = measured_records(timed, args.warmup_seconds, args.measure_seconds)
+                        if not rows:
+                            print(
+                                f"Error: {scene_name} {variant.name} run {run_index + 1}: "
+                                "no frames inside the measure window",
+                                file=sys.stderr,
+                            )
+                            return 1
+                        if len(timed) >= SAFETY_FRAMES - 2:
+                            yellow(
+                                f"{scene_name} {variant.name} run {run_index + 1}: "
+                                f"hit the {SAFETY_FRAMES}-frame fuse; window did not close in time"
+                            )
+                        write_jsonl(
+                            frames_dir / frame_log_name(scene_name, variant.name, run_index, args.run_number),
+                            timed,
+                        )
+                        log_span(scene_name, variant.name, rows, run_index, args.run_number)
+                        gpu_means.append(mean_of(rows, "gpu_rendering_time_ms"))
+                        acc_means.append(mean_of(rows, "occlusion_culling_accuracy"))
+                        frame_counts.append(len(rows))
+                    writer.writerow({
+                        "scene_name": scene_name,
+                        "oc_type": variant.name,
+                        "mean_gpu_rendering_time_ms": format_csv_numeric(mean_numbers(gpu_means)),
+                        "mean_occlusion_culling_accuracy": format_csv_numeric(mean_numbers(acc_means)),
+                        "n_frames": format_csv_numeric(mean_numbers([float(n) for n in frame_counts])),
+                        "n_runs": str(args.run_number),
+                    })
+                    summary_file.flush()
 
             if args.preview:
                 preview_variant = by_name[args.preview_variant]
@@ -606,11 +784,11 @@ def main() -> int:
                 print_cmd(argv)
                 try:
                     run_in_xvfb(
-                        argv, exe, size, limit, args.turns, args.measure_seconds,
+                        argv, exe, size, limit, turns, args.measure_seconds,
                         args.rx_frac, args.ry_frac, args.timeout, mp4,
                     )
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
-                    yellow(f"preview пропущен: {e}")
+                    yellow(f"preview skipped: {e}")
 
     print(f"Wrote {out_dir}", file=sys.stderr)
     return 0
