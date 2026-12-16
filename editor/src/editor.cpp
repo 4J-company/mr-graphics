@@ -4,6 +4,7 @@
 #include "mr/editor/theme.hpp"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
 
@@ -13,6 +14,9 @@
 #include "renderer/vulkan_state.hpp"
 
 #include <GLFW/glfw3.h>
+
+#include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -80,6 +84,31 @@ void chain_glfw_callbacks(GLFWwindow *glfw_window, vkfw::Window &vkfw_window)
   };
 }
 
+mr::graphics::SceneViewport scene_viewport_from_central_node(const ImGuiDockNode *central,
+                                                             const ImGuiViewport *viewport) noexcept
+{
+  if (central == nullptr || viewport == nullptr) {
+    return {};
+  }
+
+  const float width = std::floor(central->Size.x);
+  const float height = std::floor(central->Size.y);
+  if (width < 1.f || height < 1.f) {
+    return {};
+  }
+
+  const float x = std::floor(central->Pos.x - viewport->Pos.x);
+  const float y = std::floor(central->Pos.y - viewport->Pos.y);
+  return mr::graphics::SceneViewport {
+    .x = static_cast<int32_t>(std::max(0.f, x)),
+    .y = static_cast<int32_t>(std::max(0.f, y)),
+    .extent = {
+      static_cast<uint32_t>(width),
+      static_cast<uint32_t>(height),
+    },
+  };
+}
+
 } // namespace
 
 std::unique_ptr<mr::editor::Editor> mr::editor::Editor::create(mr::graphics::OverlayHooks &hooks)
@@ -104,6 +133,7 @@ void mr::editor::Editor::init_imgui()
   ImGui::CreateContext();
   ImGuiIO &io = ImGui::GetIO();
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+  io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
   apply_hazelnut_theme();
 
@@ -170,6 +200,54 @@ void mr::editor::Editor::shutdown_imgui()
   _imgui_initialized = false;
 }
 
+void mr::editor::Editor::setup_default_dock_layout(unsigned int dockspace_id)
+{
+  const ImGuiViewport *viewport = ImGui::GetMainViewport();
+
+  ImGui::DockBuilderRemoveNode(dockspace_id);
+  ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
+  ImGui::DockBuilderSetNodeSize(dockspace_id, viewport->WorkSize);
+
+  ImGuiID dock_main = dockspace_id;
+  ImGuiID dock_left = ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Left, 0.28f, nullptr, &dock_main);
+  ImGuiID dock_left_bottom = dock_left;
+  ImGuiID dock_left_top = ImGui::DockBuilderSplitNode(dock_left_bottom, ImGuiDir_Up, 0.45f, nullptr, &dock_left_bottom);
+
+  ImGui::DockBuilderDockWindow("Stats", dock_left_top);
+  ImGui::DockBuilderDockWindow("Render Options", dock_left_bottom);
+  ImGui::DockBuilderFinish(dockspace_id);
+}
+
+void mr::editor::Editor::draw_dockspace()
+{
+  const ImGuiViewport *viewport = ImGui::GetMainViewport();
+  ImGui::SetNextWindowPos(viewport->WorkPos);
+  ImGui::SetNextWindowSize(viewport->WorkSize);
+  ImGui::SetNextWindowViewport(viewport->ID);
+
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.f, 0.f));
+
+  constexpr ImGuiWindowFlags host_flags =
+    ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+    ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus |
+    ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoBackground;
+
+  ImGui::Begin("mr-editor-dockspace-host", nullptr, host_flags);
+  ImGui::PopStyleVar(3);
+
+  const ImGuiID dockspace_id = ImGui::GetID("mr-editor-dockspace");
+  if (ImGui::DockBuilderGetNode(dockspace_id) == nullptr) {
+    setup_default_dock_layout(dockspace_id);
+  }
+
+  ImGui::DockSpace(dockspace_id, ImVec2(0.f, 0.f), ImGuiDockNodeFlags_PassthruCentralNode);
+  _scene_viewport = scene_viewport_from_central_node(ImGui::DockBuilderGetCentralNode(dockspace_id), viewport);
+
+  ImGui::End();
+}
+
 mr::editor::StatsPanel & mr::editor::Editor::create_stats_panel()
 {
   auto panel = std::make_unique<StatsPanel>();
@@ -206,6 +284,7 @@ void mr::editor::Editor::update(mr::graphics::RenderContext &render_context)
   ImGui_ImplGlfw_NewFrame();
   ImGui::NewFrame();
 
+  draw_dockspace();
   draw_panels(render_context);
 
   ImGui::Render();
