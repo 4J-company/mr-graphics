@@ -12,6 +12,7 @@ layout(location = 1) in vec3 normal;
 layout(location = 2) in vec2 texcoord;
 layout(location = 3) in flat uint materialid;
 layout(location = 4) in flat uint instance_id;
+layout(location = 6) in vec3 vertex_color;
 
 #ifdef ENABLE_CULLING_VISUALIZATION
 #include "culling/culling.h"
@@ -70,4 +71,5 @@ void main()
   OutEmissive   = get_emissive_color(materialid, texcoord);
   OutOcclusion  = get_occlusion_color(materialid, texcoord);
   OutColorTrans = get_base_color(materialid, texcoord);
+  OutColorTrans.rgb *= vertex_color;
 }
