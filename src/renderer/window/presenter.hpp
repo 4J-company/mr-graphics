@@ -12,6 +12,33 @@ inline namespace graphics {
   // forward declaration of RenderContext class
   class RenderContext;
 
+  // Sub-rectangle of the presenter surface that receives the 3D scene.
+  // A zero extent means "use the full presenter surface" (default).
+  struct SceneViewport {
+    int32_t x = 0;
+    int32_t y = 0;
+    Extent extent {};
+
+    [[nodiscard]] constexpr bool uses_full_surface() const noexcept
+    {
+      return extent.width == 0 || extent.height == 0;
+    }
+
+    [[nodiscard]] constexpr Extent resolve_extent(Extent presenter_extent) const noexcept
+    {
+      return uses_full_surface() ? presenter_extent : extent;
+    }
+
+    [[nodiscard]] constexpr vk::Rect2D resolve_rect(Extent presenter_extent) const noexcept
+    {
+      const Extent resolved = resolve_extent(presenter_extent);
+      return vk::Rect2D {
+        .offset = {x, y},
+        .extent = {resolved.width, resolved.height},
+      };
+    }
+  };
+
   struct PresenterData {
     Extent _extent;
     Viewport _viewport;
@@ -21,6 +48,8 @@ inline namespace graphics {
   class Presenter {
   protected:
     Extent _extent;
+    SceneViewport _scene_viewport {};
+    std::array<float, 4> _clear_color {0.f, 0.f, 0.f, 0.f};
 
     const RenderContext *_parent = nullptr;
 
@@ -52,6 +81,13 @@ inline namespace graphics {
 
     Extent extent() const noexcept { return _extent; }
     const RenderContext & render_context() const noexcept { return *_parent; }
+
+    void scene_viewport(SceneViewport viewport) noexcept { _scene_viewport = viewport; }
+    SceneViewport scene_viewport() const noexcept { return _scene_viewport; }
+    Extent scene_extent() const noexcept { return _scene_viewport.resolve_extent(_extent); }
+
+    void clear_color(std::array<float, 4> color) noexcept { _clear_color = color; }
+    std::array<float, 4> clear_color() const noexcept { return _clear_color; }
   };
 }
 } // namespace mr

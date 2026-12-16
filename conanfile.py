@@ -18,7 +18,7 @@ class MrGraphicsRecipe(ConanFile):
     options = {"shared": [True, False]}
     default_options = {"shared": False}
 
-    exports_sources = "CMakeLists.txt", "src/*", "cmake/*", "include/*", "examples/*"
+    exports_sources = "CMakeLists.txt", "src/*", "cmake/*", "include/*", "examples/*", "editor/*"
 
     def requirements(self):
         self.requires("fmt/10.2.1")

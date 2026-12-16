@@ -18,6 +18,7 @@
 #include "window.hpp"
 #include "file_writer.hpp"
 #include "dummy_presenter.hpp"
+#include "overlay_hooks.hpp"
 
 #include <VkBootstrap.h>
 #include <vulkan/vulkan_core.h>
@@ -154,6 +155,7 @@ inline namespace graphics {
     std::shared_ptr<VulkanState> _state;
     Extent _extent;
     RenderContextConfig _config;
+    OverlayHooks *_overlay_hooks = nullptr;
 
     vk::UniqueQueryPool _timestamps_query_pool {};
     RenderStat _render_stat, _prev_render_stat;
@@ -321,8 +323,14 @@ inline namespace graphics {
     const RenderStat & stat() const noexcept { return _render_stat; }
     const RenderStat & prev_stat() const noexcept { return _prev_render_stat; }
     RenderOptions options() const noexcept { return _config.options; }
-    RenderContextConfig config() const noexcept { return _config; }
+    RenderContextConfig & config() noexcept { return _config; }
+    const RenderContextConfig & config() const noexcept { return _config; }
     CommandUnit & transfer_command_unit() const noexcept { return _transfer_command_unit; }
+
+    // Attach public overlay hooks for the current window. Caller owns OverlayHooks.
+    void bind_overlay_hooks(OverlayHooks *hooks) noexcept { _overlay_hooks = hooks; }
+    OverlayHooks * overlay_hooks() const noexcept { return _overlay_hooks; }
+    [[nodiscard]] std::unique_ptr<OverlayHooks> create_overlay_hooks(Window &window) noexcept;
 
     void render_bounds_state(RenderBoundsState state) noexcept { _render_bounds_state = state; }
     RenderBoundsState render_bounds_state() const noexcept { return _render_bounds_state; }

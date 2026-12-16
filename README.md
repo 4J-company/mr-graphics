@@ -79,6 +79,10 @@ Example executable files can be found in `build/Release/examples`:
 
 - **`mr-graphics-example`**: Renders 3D models and includes a CLI. Run with `--help` to see available options.
 
+- **`mr-editor-example`**: Same renderer with the `mr-editor` overlay (Hazelnut theme). The 3D scene is drawn into a right-hand viewport; stats/options panels use the left strip via public `OverlayHooks`.
+
+- **`subsection-viewport-test`**: Headless check that a scene can render into a subsection of a larger present surface (clear color preserved outside the viewport).
+
 - **`mr-simple-bench`**: Creates multiple instances of models for benchmarking purposes. Use `--bench-instances-number=$N` to specify the number of instances. Additional options:
   - `--disable-occlusion-culling`: Disables two-phase occlusion culling
   - `--disable-culling`: Disables both frustum culling and two-phase occlusion culling
