@@ -7,13 +7,20 @@ The exe is unchanged. Each variant renders in its own Xvfb. A real cursor
 measure window the cursor completes `turns` revolutions (default 2.5).
 A slower algorithm produces fewer frames over the same wall time.
 
-Frame time is taken from the same --read-gbuf run as accuracy. Per-frame
+--preset=accuracy reads the gbuffer and records occlusion accuracy.
+--preset=perf does not, so its frame times have no gbuffer-read cost.
+With no --preset the script runs both and writes a combined summary.csv
+(perf times, accuracy from the accuracy preset). --run-number is the perf
+repeat count. --accuracy-run, when set, is the accuracy repeat count
+instead of --run-number. Summary std_* columns are the sample standard
+deviation of the per-run means (blank when a preset ran once). Per-frame
 t_sec is the sum of cpu_time_ms, so the plot x-axis is time, not a shared
 frame index.
 
   ./scripts/bench_oc_types_dynamic_scenes.py default_scenes.json --preview
   ./scripts/bench_oc_types_dynamic_scenes.py default_scenes.json --dry-run
-  ./scripts/bench_oc_types_dynamic_scenes.py default_scenes.json --run-number 20 --measure-seconds 30
+  ./scripts/bench_oc_types_dynamic_scenes.py default_scenes.json --preset=perf
+  ./scripts/bench_oc_types_dynamic_scenes.py default_scenes.json --run-number 20 --accuracy-run 3 --measure-seconds 30
 
 --orbit-speed is a JSON object of scene_name -> turns_scale. The scale
 multiplies --turns (0.5 is twice slower). Keys starting with _ are ignored.
@@ -60,11 +67,57 @@ SAFETY_FRAMES = 20000
 MOUSE_HZ = 120
 FIRST_FRAME_TIMEOUT = 180.0
 READ_GBUF_WARNING = (
-    "Frame times come from the same run as accuracy (--read-gbuf).\n"
+    "Frame times for --preset=accuracy come from the same run as accuracy (--read-gbuf).\n"
     "The gbuffer read is part of the frame cost. Ratios between algorithms\n"
-    "on these times are usable; absolute times are not. This script does not\n"
-    "run a separate --preset=perf pass without --read-gbuf."
+    "on these times are usable; absolute times are not."
 )
+BOTH_PRESETS_WARNING = (
+    READ_GBUF_WARNING + "\n"
+    "This run also measures --preset=perf without --read-gbuf.\n"
+    "summary.csv uses perf frame times and accuracy from the accuracy preset."
+)
+
+_PRESET_ALIASES = {
+    "acc": "accuracy",
+    "accuracy": "accuracy",
+    "perf": "perf",
+    "performance": "perf",
+}
+TIME_METRICS = (
+    "gpu_rendering_time_ms",
+    "occlusion_culling_gpu_time_ms",
+    "gpu_models_time_ms",
+)
+ACC_METRICS = ("occlusion_culling_accuracy",)
+
+
+def mean_std_fields(prefix: str, metrics: tuple[str, ...]) -> list[str]:
+    fields: list[str] = []
+    for metric in metrics:
+        fields.append(f"{prefix}mean_{metric}")
+        fields.append(f"{prefix}std_{metric}")
+    return fields
+
+
+SUMMARY_FIELDS = [
+    "scene_name",
+    "oc_type",
+    "preset",
+    *mean_std_fields("", TIME_METRICS),
+    *mean_std_fields("", ACC_METRICS),
+    "n_frames",
+    "n_runs",
+]
+COMBINED_FIELDS = [
+    "scene_name",
+    "oc_type",
+    *mean_std_fields("perf_", TIME_METRICS),
+    "perf_n_frames",
+    "perf_n_runs",
+    *mean_std_fields("acc_", ("gpu_rendering_time_ms", *ACC_METRICS)),
+    "acc_n_frames",
+    "acc_n_runs",
+]
 
 
 def yellow(text: str) -> None:
@@ -380,6 +433,15 @@ def mean_numbers(xs: list[float]) -> float:
     return sum(xs) / len(xs) if xs else float("nan")
 
 
+def sample_std(xs: list[float]) -> float:
+    """Sample standard deviation of per-run means. Blank (nan) for a single run."""
+    n = len(xs)
+    if n < 2:
+        return float("nan")
+    center = sum(xs) / n
+    return math.sqrt(sum((x - center) ** 2 for x in xs) / (n - 1))
+
+
 def write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as fout:
@@ -563,6 +625,143 @@ def log_span(scene_name: str, variant: str, rows: list[dict[str, Any]], run_inde
     )
 
 
+def normalize_preset(value: str) -> str:
+    key = value.lower()
+    if key not in _PRESET_ALIASES:
+        raise argparse.ArgumentTypeError(
+            f"invalid preset {value!r} (expected accuracy, acc, perf, or performance)"
+        )
+    return _PRESET_ALIASES[key]
+
+
+def selected_presets(value: str | None) -> list[str]:
+    if value is None:
+        return ["accuracy", "perf"]
+    return [normalize_preset(value)]
+
+
+def runs_for(preset: str, args: argparse.Namespace) -> int:
+    """Perf uses --run-number. Accuracy uses --accuracy-run when that flag is set."""
+    if preset == "accuracy" and args.accuracy_run is not None:
+        return args.accuracy_run
+    return args.run_number
+
+
+def collect_variant(
+    argv: list[str],
+    exe: Path,
+    size: tuple[int, int],
+    scene_name: str,
+    variant_name: str,
+    preset: str,
+    frames_dir: Path,
+    *,
+    limit: float,
+    turns: float,
+    measure: float,
+    warmup: float,
+    rx_frac: float,
+    ry_frac: float,
+    timeout: float | None,
+    run_number: int,
+) -> dict[str, float]:
+    samples: dict[str, list[float]] = {metric: [] for metric in TIME_METRICS}
+    if preset == "accuracy":
+        for metric in ACC_METRICS:
+            samples[metric] = []
+    frame_counts: list[int] = []
+    for run_index in range(run_number):
+        tag = f"{scene_name} {variant_name} {preset} run {run_index + 1}"
+        try:
+            raw = run_in_xvfb(
+                argv, exe, size, limit, turns, measure,
+                rx_frac, ry_frac, timeout, None,
+            )
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+            raise RuntimeError(f"{tag}: {e}") from e
+        assert raw is not None
+        timed = annotate_time(raw)
+        if not timed:
+            raise RuntimeError(f"{tag}: no frame stats")
+        rows = measured_records(timed, warmup, measure)
+        if not rows:
+            raise RuntimeError(f"{tag}: no frames inside the measure window")
+        if len(timed) >= SAFETY_FRAMES - 2:
+            yellow(f"{tag}: hit the {SAFETY_FRAMES}-frame fuse; window did not close in time")
+        write_jsonl(frames_dir / frame_log_name(scene_name, variant_name, run_index, run_number), timed)
+        log_span(scene_name, f"{variant_name} {preset}", rows, run_index, run_number)
+        for metric in samples:
+            samples[metric].append(mean_of(rows, metric))
+        frame_counts.append(len(rows))
+    stats: dict[str, float] = {"n_frames": mean_numbers([float(n) for n in frame_counts]), "n_runs": float(run_number)}
+    for metric, values in samples.items():
+        stats[f"mean_{metric}"] = mean_numbers(values)
+        stats[f"std_{metric}"] = sample_std(values)
+    log_variant_stats(scene_name, variant_name, preset, stats)
+    return stats
+
+
+def format_pm(stats: dict[str, float], metric: str) -> str:
+    mean = stats.get(f"mean_{metric}")
+    if mean is None:
+        return ""
+    std = stats.get(f"std_{metric}", float("nan"))
+    text = format_csv_numeric(mean)
+    if std == std:
+        text += f" ± {format_csv_numeric(std)}"
+    return text
+
+
+def log_variant_stats(scene_name: str, variant_name: str, preset: str, stats: dict[str, float]) -> None:
+    parts = [
+        f"gpu {format_pm(stats, 'gpu_rendering_time_ms')} ms",
+        f"cull {format_pm(stats, 'occlusion_culling_gpu_time_ms')} ms",
+        f"models {format_pm(stats, 'gpu_models_time_ms')} ms",
+    ]
+    if "mean_occlusion_culling_accuracy" in stats:
+        parts.append(f"acc {format_pm(stats, 'occlusion_culling_accuracy')}")
+    n_runs = int(stats["n_runs"])
+    print(
+        f"  {scene_name} {variant_name} {preset}: {', '.join(parts)} ({n_runs} runs)",
+        file=sys.stderr,
+    )
+
+
+def _put_mean_std(row: dict[str, str], prefix: str, stats: dict[str, float], metrics: tuple[str, ...]) -> None:
+    for metric in metrics:
+        for kind in ("mean", "std"):
+            key = f"{kind}_{metric}"
+            row[f"{prefix}{key}"] = format_csv_numeric(stats[key]) if key in stats else ""
+
+
+def summary_row(scene_name: str, variant_name: str, preset: str, stats: dict[str, float]) -> dict[str, str]:
+    row = {
+        "scene_name": scene_name,
+        "oc_type": variant_name,
+        "preset": preset,
+        "n_frames": format_csv_numeric(stats["n_frames"]),
+        "n_runs": str(int(stats["n_runs"])),
+    }
+    _put_mean_std(row, "", stats, TIME_METRICS + ACC_METRICS)
+    return row
+
+
+def combined_row(scene_name: str, variant_name: str, results: dict[str, dict[str, float]]) -> dict[str, str]:
+    acc = results["accuracy"]
+    perf = results["perf"]
+    row = {
+        "scene_name": scene_name,
+        "oc_type": variant_name,
+        "perf_n_frames": format_csv_numeric(perf["n_frames"]),
+        "perf_n_runs": str(int(perf["n_runs"])),
+        "acc_n_frames": format_csv_numeric(acc["n_frames"]),
+        "acc_n_runs": str(int(acc["n_runs"])),
+    }
+    _put_mean_std(row, "perf_", perf, TIME_METRICS)
+    _put_mean_std(row, "acc_", acc, ("gpu_rendering_time_ms", *ACC_METRICS))
+    return row
+
+
 def frame_log_name(scene_name: str, variant: str, run_index: int, run_number: int) -> str:
     if run_number == 1:
         return f"{scene_name}__{variant}.jsonl"
@@ -583,7 +782,18 @@ def main() -> int:
     p.add_argument("--bench-instances-number", type=int, default=None)
     p.add_argument("--warmup-seconds", type=float, default=2.0)
     p.add_argument("--measure-seconds", type=float, default=8.0)
-    p.add_argument("--run-number", type=int, default=1, help="Repeats per scene and variant. Summary is the mean of per-run means")
+    p.add_argument(
+        "--run-number",
+        type=int,
+        default=1,
+        help="Repeats per scene and variant for perf (and for accuracy, unless --accuracy-run is set)",
+    )
+    p.add_argument(
+        "--accuracy-run",
+        type=int,
+        default=None,
+        help="Accuracy repeats. When set, --run-number applies only to perf",
+    )
     p.add_argument("--turns", type=float, default=2.5, help="Cursor revolutions during the measure window")
     p.add_argument(
         "--orbit-speed",
@@ -598,6 +808,12 @@ def main() -> int:
     p.add_argument("--preview", action="store_true", help="Also record the xvfb window of one hiz run")
     p.add_argument("--preview-only", action="store_true", help="Record the preview and skip the measured runs")
     p.add_argument("--preview-variant", default="hiz")
+    p.add_argument(
+        "--preset",
+        type=normalize_preset,
+        default=None,
+        help="accuracy (--read-gbuf) or perf. Default: both, plus a combined summary.csv",
+    )
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
 
@@ -608,6 +824,9 @@ def main() -> int:
         return 1
     if args.run_number < 1:
         print("Error: --run-number must be >= 1", file=sys.stderr)
+        return 1
+    if args.accuracy_run is not None and args.accuracy_run < 1:
+        print("Error: --accuracy-run must be >= 1", file=sys.stderr)
         return 1
     if args.rx_frac < 0 or args.ry_frac < 0:
         print("Error: orbit radii must be non-negative", file=sys.stderr)
@@ -628,15 +847,23 @@ def main() -> int:
 
     if args.preview_only:
         args.preview = True
+    presets = selected_presets(args.preset)
+    if args.accuracy_run is not None and "accuracy" not in presets:
+        print("Error: --accuracy-run needs the accuracy preset; omit --preset or pass --preset=accuracy", file=sys.stderr)
+        return 1
     by_name = {v.name: v for v in variants}
     if args.preview and args.preview_variant not in by_name:
         print(f"Error: --preview-variant {args.preview_variant!r} is not a known oc variant", file=sys.stderr)
         return 1
 
     if not args.preview_only:
-        yellow(READ_GBUF_WARNING)
+        if presets == ["accuracy", "perf"]:
+            yellow(BOTH_PRESETS_WARNING)
+        elif "accuracy" in presets:
+            yellow(READ_GBUF_WARNING)
     limit = args.warmup_seconds + args.measure_seconds
     names = ", ".join(v.name for v in variants)
+    preset_label = "full" if presets == ["accuracy", "perf"] else presets[0]
     scene_names = [
         f"{scene.scene_id}_{camera_hash8(scene.scene_id, scene.camera)}" for scene in scenes
     ]
@@ -645,9 +872,9 @@ def main() -> int:
         yellow("orbit-speed keys match no scene: " + ", ".join(unknown_speed))
     speed_note = f", orbit-speed={orbit_speed_path.name}" if orbit_speed_path is not None else ""
     print(
-        f"dynamic oc bench: {len(variants)} variants ({names}), "
+        f"dynamic oc bench: {len(variants)} variants ({names}), preset={preset_label}, "
         f"warmup={args.warmup_seconds}s measure={args.measure_seconds}s turns={args.turns}{speed_note}, "
-        f"runs={args.run_number}, "
+        f"runs={', '.join(f'{preset}:{runs_for(preset, args)}' for preset in presets)}, "
         f"cursor via XTest, scenes={scenes_path.name}, preview={args.preview}",
         file=sys.stderr,
     )
@@ -661,14 +888,15 @@ def main() -> int:
             print(f"scene {scene_name} turns={turns:g}", file=sys.stderr)
             if not args.preview_only:
                 for variant in variants:
-                    argv, _exe = variant_argv(args, scene, model, variant, "accuracy")
-                    print(
-                        f"  # Xvfb {w}x{h}, XTest ellipse {turns:g} turns "
-                        f"over {args.measure_seconds}s measure, total {limit}s, "
-                        f"repeated {args.run_number} times, then WM_DELETE_WINDOW",
-                        file=sys.stderr,
-                    )
-                    print_cmd(argv)
+                    for preset in presets:
+                        argv, _exe = variant_argv(args, scene, model, variant, preset)
+                        print(
+                            f"  # preset={preset} Xvfb {w}x{h}, XTest ellipse {turns:g} turns "
+                            f"over {args.measure_seconds}s measure, total {limit}s, "
+                            f"repeated {runs_for(preset, args)} times, then WM_DELETE_WINDOW",
+                            file=sys.stderr,
+                        )
+                        print_cmd(argv)
             if args.preview:
                 argv, _exe = variant_argv(args, scene, model, by_name[args.preview_variant], "perf")
                 print("  # preview: same cursor, ffmpeg x11grab, stats discarded", file=sys.stderr)
@@ -678,45 +906,85 @@ def main() -> int:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = args.out_dir if args.out_dir is not None else REPO_ROOT / "bench_results" / "dynamic_oc" / stamp
     out_dir = out_dir.resolve()
-    frames_dir = out_dir / "frames"
-    frames_dir.mkdir(parents=True, exist_ok=True)
-    manifest = {
-        "scenes_config": str(scenes_path),
-        "warmup_seconds": args.warmup_seconds,
-        "measure_seconds": args.measure_seconds,
-        "orbit_turns": args.turns,
-        "orbit_speed": str(orbit_speed_path) if orbit_speed_path is not None else None,
-        "orbit_turns_by_scene": {
-            name: scene_turns(name, args.turns, orbit_scales) for name in scene_names
-        },
-        "rx_frac": args.rx_frac,
-        "ry_frac": args.ry_frac,
-        "limit_seconds": limit,
-        "run_number": args.run_number,
-        "mouse": "xtest",
-        "variants": [v.name for v in variants],
-        "preview": args.preview,
-        "preview_variant": args.preview_variant if args.preview else None,
-        "note": "gpu_rendering_time_ms is from the --read-gbuf run; t_sec is summed cpu_time_ms; "
-        "summary means are the mean of per-run means",
+    both = preset_label == "full"
+    frames_dirs = {
+        preset: (out_dir / preset / "frames" if both else out_dir / "frames")
+        for preset in presets
     }
-    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    if not args.preview_only:
+        for path in frames_dirs.values():
+            path.mkdir(parents=True, exist_ok=True)
 
-    summary_path = out_dir / "summary.csv"
+    def manifest_for(preset_name: str) -> dict[str, Any]:
+        if both and preset_name == "full":
+            note = (
+                "summary.csv joins both presets: perf_ columns are frame times without --read-gbuf, "
+                "acc_ columns are from the accuracy preset. Means are the mean of per-run means. "
+                "std_ columns are the sample standard deviation of those per-run means. "
+                "t_sec is summed cpu_time_ms."
+            )
+        elif preset_name == "accuracy":
+            note = (
+                "gpu_rendering_time_ms is from the --read-gbuf run; t_sec is summed cpu_time_ms; "
+                "summary means are the mean of per-run means; std_ is their sample standard deviation"
+            )
+        else:
+            note = (
+                "gpu_rendering_time_ms is from a perf run without --read-gbuf; "
+                "t_sec is summed cpu_time_ms; summary means are the mean of per-run means; "
+                "std_ is their sample standard deviation"
+            )
+        counted = runs_for("perf" if preset_name == "full" else preset_name, args)
+        return {
+            "scenes_config": str(scenes_path),
+            "preset": preset_name,
+            "warmup_seconds": args.warmup_seconds,
+            "measure_seconds": args.measure_seconds,
+            "orbit_turns": args.turns,
+            "orbit_speed": str(orbit_speed_path) if orbit_speed_path is not None else None,
+            "orbit_turns_by_scene": {
+                name: scene_turns(name, args.turns, orbit_scales) for name in scene_names
+            },
+            "rx_frac": args.rx_frac,
+            "ry_frac": args.ry_frac,
+            "limit_seconds": limit,
+            "run_number": counted,
+            "accuracy_run": runs_for("accuracy", args) if "accuracy" in presets else None,
+            "mouse": "xtest",
+            "variants": [v.name for v in variants],
+            "preview": args.preview,
+            "preview_variant": args.preview_variant if args.preview else None,
+            "note": note,
+        }
+
+    def write_manifest(path: Path, preset_name: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(manifest_for(preset_name), indent=2) + "\n", encoding="utf-8")
+
+    write_manifest(out_dir / "manifest.json", preset_label)
+    if both:
+        for preset in presets:
+            write_manifest(out_dir / preset / "manifest.json", preset)
+
     assets = args.assets_base.resolve()
-    with summary_path.open("w", newline="", encoding="utf-8") as summary_file:
-        writer = csv.DictWriter(
-            summary_file,
-            fieldnames=[
-                "scene_name",
-                "oc_type",
-                "mean_gpu_rendering_time_ms",
-                "mean_occlusion_culling_accuracy",
-                "n_frames",
-                "n_runs",
-            ],
-        )
-        writer.writeheader()
+    summary_files: list[Any] = []
+    try:
+        writers: dict[str, csv.DictWriter] = {}
+        for preset in presets:
+            summary_path = out_dir / preset / "summary.csv" if both else out_dir / "summary.csv"
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            handle = summary_path.open("w", newline="", encoding="utf-8")
+            summary_files.append(handle)
+            writers[preset] = csv.DictWriter(handle, fieldnames=SUMMARY_FIELDS)
+            writers[preset].writeheader()
+            handle.flush()
+        combined_writer: csv.DictWriter | None = None
+        if both:
+            combined_handle = (out_dir / "summary.csv").open("w", newline="", encoding="utf-8")
+            summary_files.append(combined_handle)
+            combined_writer = csv.DictWriter(combined_handle, fieldnames=COMBINED_FIELDS)
+            combined_writer.writeheader()
+            combined_handle.flush()
 
         for scene in scenes:
             model = resolve_model_path(scene, assets)
@@ -726,55 +994,29 @@ def main() -> int:
             print(f"scene {scene_name} turns={turns:g}", file=sys.stderr)
             if not args.preview_only:
                 for variant in variants:
-                    argv, exe = variant_argv(args, scene, model, variant, "accuracy")
-                    print_cmd(argv)
-                    gpu_means: list[float] = []
-                    acc_means: list[float] = []
-                    frame_counts: list[int] = []
-                    for run_index in range(args.run_number):
+                    results: dict[str, dict[str, float]] = {}
+                    for preset in presets:
+                        argv, exe = variant_argv(args, scene, model, variant, preset)
+                        print_cmd(argv)
                         try:
-                            raw = run_in_xvfb(
-                                argv, exe, size, limit, turns, args.measure_seconds,
-                                args.rx_frac, args.ry_frac, args.timeout, None,
+                            results[preset] = collect_variant(
+                                argv, exe, size, scene_name, variant.name, preset, frames_dirs[preset],
+                                limit=limit, turns=turns, measure=args.measure_seconds,
+                                warmup=args.warmup_seconds, rx_frac=args.rx_frac, ry_frac=args.ry_frac,
+                                timeout=args.timeout, run_number=runs_for(preset, args),
                             )
-                        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
-                            print(f"Error: {scene_name} {variant.name} run {run_index + 1}: {e}", file=sys.stderr)
+                        except RuntimeError as e:
+                            print(f"Error: {e}", file=sys.stderr)
                             return 1
-                        assert raw is not None
-                        timed = annotate_time(raw)
-                        if not timed:
-                            print(f"Error: {scene_name} {variant.name} run {run_index + 1}: no frame stats", file=sys.stderr)
-                            return 1
-                        rows = measured_records(timed, args.warmup_seconds, args.measure_seconds)
-                        if not rows:
-                            print(
-                                f"Error: {scene_name} {variant.name} run {run_index + 1}: "
-                                "no frames inside the measure window",
-                                file=sys.stderr,
-                            )
-                            return 1
-                        if len(timed) >= SAFETY_FRAMES - 2:
-                            yellow(
-                                f"{scene_name} {variant.name} run {run_index + 1}: "
-                                f"hit the {SAFETY_FRAMES}-frame fuse; window did not close in time"
-                            )
-                        write_jsonl(
-                            frames_dir / frame_log_name(scene_name, variant.name, run_index, args.run_number),
-                            timed,
+                        writers[preset].writerow(
+                            summary_row(scene_name, variant.name, preset, results[preset])
                         )
-                        log_span(scene_name, variant.name, rows, run_index, args.run_number)
-                        gpu_means.append(mean_of(rows, "gpu_rendering_time_ms"))
-                        acc_means.append(mean_of(rows, "occlusion_culling_accuracy"))
-                        frame_counts.append(len(rows))
-                    writer.writerow({
-                        "scene_name": scene_name,
-                        "oc_type": variant.name,
-                        "mean_gpu_rendering_time_ms": format_csv_numeric(mean_numbers(gpu_means)),
-                        "mean_occlusion_culling_accuracy": format_csv_numeric(mean_numbers(acc_means)),
-                        "n_frames": format_csv_numeric(mean_numbers([float(n) for n in frame_counts])),
-                        "n_runs": str(args.run_number),
-                    })
-                    summary_file.flush()
+                        summary_files[presets.index(preset)].flush()
+                    if combined_writer is not None:
+                        combined_writer.writerow(
+                            combined_row(scene_name, variant.name, results)
+                        )
+                        summary_files[-1].flush()
 
             if args.preview:
                 preview_variant = by_name[args.preview_variant]
@@ -789,6 +1031,9 @@ def main() -> int:
                     )
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
                     yellow(f"preview skipped: {e}")
+    finally:
+        for handle in summary_files:
+            handle.close()
 
     print(f"Wrote {out_dir}", file=sys.stderr)
     return 0
