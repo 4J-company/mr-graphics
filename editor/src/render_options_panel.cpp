@@ -33,6 +33,8 @@ void mr::editor::RenderOptionsPanel::on_update(mr::graphics::RenderContext &rend
   }
 
   auto &config = render_context.config();
+  ImGui::SetNextWindowPos(ImVec2(8.f, 280.f), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(ImVec2(340.f, 320.f), ImGuiCond_FirstUseEver);
   if (!ImGui::Begin(name(), &visibility())) {
     ImGui::End();
     return;

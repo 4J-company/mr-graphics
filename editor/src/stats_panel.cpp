@@ -13,6 +13,8 @@ void mr::editor::StatsPanel::on_update(mr::graphics::RenderContext &render_conte
   }
 
   const auto &stat = render_context.prev_stat();
+  ImGui::SetNextWindowPos(ImVec2(8.f, 8.f), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(ImVec2(340.f, 260.f), ImGuiCond_FirstUseEver);
   if (!ImGui::Begin(name(), &visibility())) {
     ImGui::End();
     return;
