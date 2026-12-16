@@ -156,6 +156,9 @@ inline namespace graphics {
     Extent _extent;
     RenderContextConfig _config;
     OverlayHooks *_overlay_hooks = nullptr;
+    // Presenter scene subsection for the current frame (geometry + lights share these coords
+    // so input-attachment shading lines up with ImGuizmo / the swapchain viewport).
+    vk::Rect2D _frame_scene_rect {};
 
     vk::UniqueQueryPool _timestamps_query_pool {};
     RenderStat _render_stat, _prev_render_stat;

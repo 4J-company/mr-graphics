@@ -7,24 +7,36 @@
 
 namespace {
 
-// Flatten Matr4f [row][col] into float[16] in row-major memory order. That matches how
-// these matrices are uploaded for GLSL (and what ImGuizmo needs for this engine).
-void matr_to_gizmo(const mr::Matr4f &matrix, float out[16]) noexcept
+// Camera view/proj: Matr row memory matches the UBO upload. GLSL (and ImGuizmo
+// reading the same float[16] as column-major) both see transpose(CPU), which is
+// the conventional OpenGL view/proj this engine intends. Flat copy is correct.
+void camera_to_gizmo(const mr::Matr4f &engine, float out[16]) noexcept
 {
   for (int row = 0; row < 4; ++row) {
     for (int column = 0; column < 4; ++column) {
-      out[row * 4 + column] = matrix[row][column];
+      out[row * 4 + column] = engine[row][column];
     }
   }
 }
 
-void gizmo_to_matr(const float in[16], mr::Matr4f &matrix) noexcept
+// Model transforms match importer/simple_bench: mathematical OpenGL (translation
+// in column 3). Pack/unpack that matrix to ImGuizmo's column-major float[16].
+void model_to_gizmo(const mr::Matr4f &engine, float out[16]) noexcept
 {
-  matrix = mr::Matr4f {
-    in[0], in[1], in[2], in[3],
-    in[4], in[5], in[6], in[7],
-    in[8], in[9], in[10], in[11],
-    in[12], in[13], in[14], in[15],
+  for (int row = 0; row < 4; ++row) {
+    for (int column = 0; column < 4; ++column) {
+      out[column * 4 + row] = engine[row][column];
+    }
+  }
+}
+
+void gizmo_to_model(const float in[16], mr::Matr4f &engine) noexcept
+{
+  engine = mr::Matr4f {
+    in[0], in[4], in[8], in[12],
+    in[1], in[5], in[9], in[13],
+    in[2], in[6], in[10], in[14],
+    in[3], in[7], in[11], in[15],
   };
 }
 
@@ -80,10 +92,11 @@ void mr::editor::TransformGizmo::on_update(const mr::graphics::SceneViewport &vi
   float view16[16];
   float proj16[16];
   float matrix16[16];
-  matr_to_gizmo(view, view16);
-  matr_to_gizmo(proj, proj16);
-  matr_to_gizmo(matrix, matrix16);
-  // Match Vulkan NDC Y (positive down in framebuffer) to ImGuizmo's OpenGL-style projection.
+  camera_to_gizmo(view, view16);
+  camera_to_gizmo(proj, proj16);
+  model_to_gizmo(matrix, matrix16);
+
+  // Vertex shader flips clip Y after projection (`gl_Position.y = -y`).
   proj16[5] *= -1.f;
 
   ImGui::SetNextWindowPos(ImVec2(static_cast<float>(viewport.x), static_cast<float>(viewport.y)));
@@ -98,15 +111,16 @@ void mr::editor::TransformGizmo::on_update(const mr::graphics::SceneViewport &vi
   ImGui::PopStyleVar();
 
   ImGuizmo::SetOrthographic(false);
-  ImGuizmo::SetGizmoSizeClipSpace(0.2f);
+  ImGuizmo::SetGizmoSizeClipSpace(0.15f);
   ImGuizmo::SetDrawlist(ImGui::GetForegroundDrawList());
   ImGuizmo::SetRect(ImGui::GetWindowPos().x, ImGui::GetWindowPos().y,
                     ImGui::GetWindowWidth(), ImGui::GetWindowHeight());
 
-  const bool changed = ImGuizmo::Manipulate(view16, proj16, to_imguizmo(_operation), to_imguizmo(_mode), matrix16);
+  const bool changed = ImGuizmo::Manipulate(
+    view16, proj16, to_imguizmo(_operation), to_imguizmo(_mode), matrix16);
   _using = ImGuizmo::IsUsing() || ImGuizmo::IsOver();
   if (changed) {
-    gizmo_to_matr(matrix16, matrix);
+    gizmo_to_model(matrix16, matrix);
     _edited = true;
   }
 

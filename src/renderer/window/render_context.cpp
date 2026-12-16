@@ -1942,22 +1942,19 @@ void mr::RenderContext::render_geometry(const SceneHandle scene, bool is_late_pa
 
     cmd_unit->beginRendering(&attachment_info);
 
+    // Match the light-pass / ImGuizmo rect so world origin lands on the gizmo.
+    const vk::Rect2D scene_rect = _frame_scene_rect.extent.width == 0
+      ? vk::Rect2D{{0, 0}, {_extent.width, _extent.height}}
+      : _frame_scene_rect;
     vk::Viewport viewport {
-      .x = 0, .y = 0,
-      .width = static_cast<float>(_extent.width),
-      .height = static_cast<float>(_extent.height),
+      .x = static_cast<float>(scene_rect.offset.x),
+      .y = static_cast<float>(scene_rect.offset.y),
+      .width = static_cast<float>(scene_rect.extent.width),
+      .height = static_cast<float>(scene_rect.extent.height),
       .minDepth = 0, .maxDepth = 1,
     };
     cmd_unit->setViewport(0, viewport);
-
-    vk::Rect2D scissors {
-      .offset = {0, 0},
-      .extent = {
-        static_cast<uint32_t>(_extent.width),
-        static_cast<uint32_t>(_extent.height),
-      },
-    };
-    cmd_unit->setScissor(0, scissors);
+    cmd_unit->setScissor(0, scene_rect);
 
     if (not is_late_pass) {
       render_bound_boxes(scene);
@@ -2114,10 +2111,15 @@ void mr::RenderContext::render(const SceneHandle scene, Presenter &presenter)
 
   calculate_prev_stat(scene);
 
-  // Internal targets follow the scene viewport (may be a subsection of the presenter).
-  resize(presenter.scene_extent());
+  // GBuffers / depth must match the presenter (swapchain) size so light-pass
+  // input attachments share framebuffer coordinates with the offset scene viewport.
+  // Projection aspect still follows the scene subsection.
+  _frame_scene_rect = presenter.scene_viewport().resolve_rect(presenter.extent());
+  resize(presenter.extent());
+  const Extent scene_ext = presenter.scene_extent();
   // NOTE: Camera UBO is already updated and this resize will only affect next frame
-  scene->_camera.cam().projection().resize((float)_extent.width / _extent.height);
+  scene->_camera.cam().projection().resize(
+    static_cast<float>(scene_ext.width) / static_cast<float>(scene_ext.height));
 
   // ------------------------------------------------
   // Frusum culling of previously visible objects
