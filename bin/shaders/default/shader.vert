@@ -69,7 +69,10 @@ void main()
 
   mat4 transform = transpose(transforms[transform_index]);
   position = transform * vec4(InPos.xyz, 1.0);
-  normal = InNorm;
+  // Positions are column vectors. Normals need the inverse-transpose of that
+  // 3x3, otherwise a Z-up correction rotates the ground and leaves its normals
+  // pointing sideways, so flat surfaces get no light.
+  normal = transpose(inverse(mat3(transform))) * InNorm;
   instance_id = transform_index;
 
   gl_Position = cam_ubo.vp * position;

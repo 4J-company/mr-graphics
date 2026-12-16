@@ -82,8 +82,9 @@ inline namespace graphics {
     Extent msoc_tile_size = {8, 8};
     uint32_t msoc_tiles_per_thread = 8;
     bool test_tile_early_exit = true;
-    // Temporary workaround while instances buffers sizes are not dynamic
-    uint32_t max_instance_number_per_object = 10;
+    // Temporary workaround while instances buffers sizes are not dynamic.
+    // 256 covers the reused meshes in these scenes (Emerald 201, Bistro 84).
+    uint32_t max_instance_number_per_object = 256;
   };
 } // end of 'graphics' namespace
 } // end of 'mr' namespace

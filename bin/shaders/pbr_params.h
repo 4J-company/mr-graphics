@@ -40,7 +40,14 @@ vec4 get_base_color(uint mat_id, vec2 tex_coord) {
 
 vec4 get_metallic_roughness_color(uint mat_id, vec2 tex_coord) {
 #ifdef METALLIC_ROUGHNESS_MAP_BINDING
-  return texture(MetallicRoughnessTex(mat_id), tex_coord) * vec4(1.f, ubo(mat_id).metallic_factor, ubo(mat_id).roughness_factor, 1);
+  // glTF stores roughness in G and metallic in B. R is unused on a plain
+  // metallic-roughness image (often 0). The light pass reads R as occlusion,
+  // so a zero channel blacks out the whole surface.
+  vec4 tex = texture(MetallicRoughnessTex(mat_id), tex_coord);
+  return vec4(1.0,
+              tex.b * ubo(mat_id).metallic_factor,
+              tex.g * ubo(mat_id).roughness_factor,
+              1.0);
 #else
   return vec4(1.f, ubo(mat_id).metallic_factor, ubo(mat_id).roughness_factor, 1);
 #endif

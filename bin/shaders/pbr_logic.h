@@ -58,8 +58,16 @@ vec3 ShadePBR( PointData point_data,
   vec3 outcolor = color.xyz;
 
   vec3 N = normalize(point_data.Norm.xyz);
+  // A roughness of 0 is a perfect mirror. With only directional lights and no
+  // environment, that reflection is a one-pixel line that crawls when the camera moves.
+  roughness = clamp(roughness, 0.45, 1.0);
   // TODO(dk6): don't use cam_uniform_buffer, add camera position to function arguments
-  vec3 V = normalize(point_data.Pos - cam_uniform_buffer.pos.xyz);
+  vec3 V = normalize(cam_uniform_buffer.pos.xyz - point_data.Pos);
+  // Proxy sheets and double-sided glTF faces are drawn from both sides, and the
+  // stored normal often points away from the camera. Light the side being looked at.
+  if (dot(N, V) < 0.0) {
+    N = -N;
+  }
   vec3 L = normalize(point_data.LightDir);
   vec3 H = normalize(V + L);
   float NdotL = max(dot(N, L), 0.0);
@@ -85,6 +93,11 @@ vec3 ShadePBR( PointData point_data,
 
   // final
   outcolor = (kD * color / PI + specular) * radiance * NdotL;
+  // Proxy meshes have no materials and their normals point along the sheet,
+  // so every directional light misses and the ground is the same black as the
+  // clear color. A little ambient keeps that sheet visible. Added per light;
+  // five lights land near 0.1 of the albedo.
+  outcolor += kD * color * 0.02;
 
   outcolor = emissive + occlusion * outcolor;
 

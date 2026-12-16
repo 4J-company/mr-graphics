@@ -249,7 +249,9 @@ std::optional<mr::CliOptions> mr::CliOptions::parse(int argc, const char **argv)
     options.bench_name = vm["bench-name"].as<std::string>();
   }
 
-  if (vm.count("bench-instances-number")) {
+  // default_value(1000) is for the bench copy count. It must not replace the
+  // instance-buffer default unless the flag was actually on the command line.
+  if (vm.count("bench-instances-number") && !vm["bench-instances-number"].defaulted()) {
     options.bench_instances_number = vm["bench-instances-number"].as<uint32_t>();
   }
 
