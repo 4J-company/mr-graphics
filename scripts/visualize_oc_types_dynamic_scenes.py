@@ -2,7 +2,8 @@
 """
 Plots for bench_oc_types_dynamic_scenes.py.
 
-One PNG per scene and render_speedup.png (t(None) / t(method)).
+One PNG per scene, plus bar charts: render_speedup.png, accuracy.png,
+accuracy_with_worst.png, and cull_time.png.
 X is seconds inside the measure window. A slower variant has fewer points
 and a coarser line over the same interval.
 
@@ -27,7 +28,9 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
+import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 
 VARIANT_ORDER = (
     "None",
@@ -171,6 +174,155 @@ def plot_render_speedup(
     fig.savefig(out_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
     print(out_path)
+
+
+def plot_grouped_bars(
+    out_path: Path,
+    title: str,
+    ylabel: str,
+    scenes: list[str],
+    methods: list[str],
+    by_scene: dict[str, dict[str, float]],
+    *,
+    higher_is_better: bool,
+    highlight_best: bool = True,
+    ylim: tuple[float, float] | None = None,
+    legend_location: str = "upper right",
+    scene_hrefs: dict[str, float] | None = None,
+    title_note: str | None = None,
+) -> None:
+    """Grouped bars. by_scene is scene -> variant -> value. None is not a bar."""
+    methods = [m for m in methods if any(m in by_scene.get(s, {}) for s in scenes)]
+    kept: list[str] = []
+    values: dict[str, list[float]] = {m: [] for m in methods}
+    for scene in scenes:
+        by_var = by_scene.get(scene, {})
+        if not any(m in by_var for m in methods):
+            continue
+        kept.append(scene)
+        for method in methods:
+            values[method].append(by_var.get(method, float("nan")))
+    if not kept or not methods:
+        print(f"skip {out_path.name}: nothing to plot", file=sys.stderr)
+        return
+
+    winners: list[str] | None = None
+    if highlight_best:
+        winners = []
+        for si in range(len(kept)):
+            best_m = methods[0]
+            best_v = values[best_m][si]
+            for method in methods[1:]:
+                v = values[method][si]
+                if v != v:
+                    continue
+                if best_v != best_v or (v > best_v if higher_is_better else v < best_v):
+                    best_m, best_v = method, v
+            winners.append(best_m)
+
+    x = list(range(len(kept)))
+    width = 0.8 / len(methods)
+    fig, ax = plt.subplots(figsize=(12, 6.5))
+    for i, method in enumerate(methods):
+        offset = (i - (len(methods) - 1) / 2) * width
+        if winners is None:
+            edgecolors: str | list[str] = "none"
+            linewidths: float | list[float] = 0.0
+        else:
+            edgecolors = ["#333333" if winners[si] == method else "none" for si in range(len(kept))]
+            linewidths = [1.2 if winners[si] == method else 0.0 for si in range(len(kept))]
+        ax.bar(
+            [xi + offset for xi in x],
+            values[method],
+            width,
+            label=DISPLAY_NAMES.get(method, method),
+            color=COLORS.get(method),
+            edgecolor=edgecolors,
+            linewidth=linewidths,
+            zorder=3,
+        )
+    if scene_hrefs is not None:
+        half = 0.42
+        for si, scene in enumerate(kept):
+            y = scene_hrefs.get(scene, float("nan"))
+            if y != y:
+                continue
+            ax.hlines(y, si - half, si + half, colors="black", linewidth=4.5, zorder=5)
+            ax.hlines(y, si - half, si + half, colors="white", linewidth=2.2, zorder=6)
+        legend_worst = Line2D(
+            [0], [0], color="white", linewidth=2.2,
+            label="худшая (на экране / в пирамиде)",
+            path_effects=[pe.Stroke(linewidth=4.5, foreground="black"), pe.Normal()],
+        )
+    else:
+        legend_worst = None
+    ax.set_xticks(x)
+    ax.set_xticklabels([short_scene(scene) for scene in kept], fontsize=12)
+    if ylim is not None:
+        ax.set_ylim(*ylim)
+    else:
+        ax.set_ylim(bottom=0)
+    ax.set_ylabel(ylabel, fontsize=16)
+    if title_note:
+        title = f"{title}\n{title_note}"
+    ax.set_title(title, fontsize=16)
+    ax.tick_params(axis="y", labelsize=12)
+    handles, labels_leg = ax.get_legend_handles_labels()
+    if legend_worst is not None:
+        handles = [legend_worst, *handles]
+        labels_leg = [legend_worst.get_label(), *labels_leg]
+    ax.legend(handles, labels_leg, loc=legend_location, fontsize=11)
+    ax.grid(axis="y", alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
+    print(out_path)
+
+
+def means_by_scene(
+    grouped: dict[str, dict[str, list[list[dict]]]],
+    scenes: list[str],
+    order: list[str],
+    warmup: float,
+    measure: float,
+    key: str,
+) -> dict[str, dict[str, float]]:
+    out: dict[str, dict[str, float]] = {}
+    for scene in scenes:
+        out[scene] = {}
+        for name in order:
+            runs = grouped.get(scene, {}).get(name)
+            if not runs:
+                continue
+            _plotted, value = window_series(runs, warmup, measure, key)
+            if value == value:
+                out[scene][name] = value
+    return out
+
+
+def worst_accuracy_line(
+    grouped: dict[str, dict[str, list[list[dict]]]],
+    scenes: list[str],
+    warmup: float,
+    measure: float,
+) -> dict[str, float]:
+    """really_visible / objects_in_frustum on HiZ, mean of per-run means."""
+    out: dict[str, float] = {}
+    for scene in scenes:
+        runs = grouped.get(scene, {}).get("hiz") or []
+        run_ratios: list[float] = []
+        for rows in runs:
+            window = [r for r in rows if warmup <= float(r["t_sec"]) < warmup + measure]
+            ratios: list[float] = []
+            for rec in window:
+                frustum = float(rec.get("total_objects_number") or 0) - float(rec.get("outside_frustum_objects_number") or 0)
+                if frustum > 0:
+                    ratios.append(float(rec.get("really_visible_objects_number") or 0) / frustum)
+            if ratios:
+                run_ratios.append(mean(ratios))
+        if run_ratios:
+            out[scene] = mean(run_ratios)
+    return out
 
 
 def load_manifest(path: Path) -> dict:
@@ -406,6 +558,49 @@ def main() -> int:
         plot_scene(out_dir / f"{scene}.png", scene, panels, order)
 
     plot_render_speedup(out_dir / "render_speedup.png", scenes, gpu_ms, speedup_note)
+
+    bar_methods = [name for name in SPEEDUP_METHODS if name in known]
+    if "accuracy" in grouped_by_preset and (mode == "full" or time_preset == "accuracy"):
+        warmup, measure = timing["accuracy"]
+        accuracy = means_by_scene(
+            grouped_by_preset["accuracy"], scenes, bar_methods, warmup, measure,
+            "occlusion_culling_accuracy",
+        )
+        plot_grouped_bars(
+            out_dir / "accuracy.png",
+            "Точность отсечения по сценам и алгоритмам",
+            "точность отсечения",
+            scenes, bar_methods, accuracy,
+            higher_is_better=True,
+            ylim=(0, 1),
+            legend_location="upper left",
+        )
+        plot_grouped_bars(
+            out_dir / "accuracy_with_worst.png",
+            "Точность отсечения по сценам и алгоритмам",
+            "точность",
+            scenes, bar_methods, accuracy,
+            higher_is_better=True,
+            ylim=(0, 1),
+            legend_location="upper left",
+            scene_hrefs=worst_accuracy_line(grouped_by_preset["accuracy"], scenes, warmup, measure),
+        )
+    else:
+        print("skip accuracy bars: this run has no accuracy frames", file=sys.stderr)
+
+    warmup, measure = timing[time_preset]
+    plot_grouped_bars(
+        out_dir / "cull_time.png",
+        "Время GPU на этап отсечения по сценам и алгоритмам",
+        "время отсечения на GPU, мс",
+        scenes, bar_methods,
+        means_by_scene(
+            grouped_by_preset[time_preset], scenes, bar_methods, warmup, measure,
+            "occlusion_culling_gpu_time_ms",
+        ),
+        higher_is_better=False,
+        highlight_best=False,
+    )
     return 0
 
 
