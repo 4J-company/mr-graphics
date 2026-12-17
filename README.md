@@ -79,7 +79,7 @@ Example executable files can be found in `build/Release/examples`:
 
 - **`mr-graphics-example`**: Renders 3D models and includes a CLI. Run with `--help` to see available options.
 
-- **`mr-editor-example`**: Same renderer with the `mr-editor` docking shell (Hazelnut theme). Stats/options panels dock on the left; the 3D scene fills the central dock node via `Editor::scene_viewport()`. ImGuizmo transform gizmo on the first model (W/E/R).
+- **`mr-editor-example`**: Same renderer with the `mr-editor` docking shell (Hazelnut theme, IBM Plex via FreeType). Stats/options panels dock on the left; the 3D scene fills the central dock node via `Editor::scene_viewport()`. ImGuizmo transform gizmo on the first model (W/E/R).
 
 - **`subsection-viewport-test`**: Headless check that a scene can render into a subsection of a larger present surface (clear color preserved outside the viewport).
 

@@ -1,6 +1,7 @@
 #include <system.hpp>
 
 #include "mr/editor/editor.hpp"
+#include "mr/editor/fonts.hpp"
 #include "mr/editor/theme.hpp"
 
 #include <imgui.h>
@@ -137,6 +138,7 @@ void mr::editor::Editor::init_imgui()
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
   apply_hazelnut_theme();
+  load_fonts();
 
   auto vkfw_window = _hooks->window().window();
   GLFWwindow *glfw_window = vkfw_window;
