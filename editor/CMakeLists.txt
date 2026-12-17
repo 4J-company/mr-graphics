@@ -18,6 +18,14 @@ CPMAddPackage(
   DOWNLOAD_ONLY YES
 )
 
+# Native open-file dialogs for File > Load Scene (zenity/kdialog on Linux).
+CPMAddPackage(
+  NAME portable-file-dialogs
+  GITHUB_REPOSITORY samhocevar/portable-file-dialogs
+  GIT_TAG 0.1.0
+  DOWNLOAD_ONLY YES
+)
+
 # FreeType for ImGui's higher-quality font rasterizer (IBM Plex).
 # Prefer a package already on the toolchain (Conan / system). Fall back to a
 # minimal CPM build with optional compressors forced off — CPM's OPTIONS are
@@ -80,6 +88,8 @@ add_library(mr::editor ALIAS ${MR_EDITOR_LIB_NAME})
 target_include_directories(${MR_EDITOR_LIB_NAME}
   PUBLIC
     ${CMAKE_CURRENT_LIST_DIR}/include
+  PRIVATE
+    ${portable-file-dialogs_SOURCE_DIR}
 )
 
 target_link_libraries(${MR_EDITOR_LIB_NAME}

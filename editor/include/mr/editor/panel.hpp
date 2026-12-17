@@ -23,7 +23,8 @@ public:
   bool & visibility() noexcept { return _visible; }
 
 private:
-  bool _visible = true;
+  // Closed until opened from Window menu (or by the host).
+  bool _visible = false;
 };
 
 } // namespace mr::editor

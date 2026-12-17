@@ -1,6 +1,8 @@
 #ifndef MR_EDITOR_EDITOR_HPP_
 #define MR_EDITOR_EDITOR_HPP_
 
+#include <filesystem>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -25,6 +27,8 @@ namespace mr::editor {
 // Mutate via create_* / remove; call update() each frame before render().
 class Editor {
 public:
+  using LoadSceneCallback = std::function<void(const std::filesystem::path &path)>;
+
   static std::unique_ptr<Editor> create(mr::graphics::OverlayHooks &hooks);
 
   Editor(const Editor &) = delete;
@@ -39,6 +43,9 @@ public:
 
   void remove(Panel &panel);
   void remove_transform_gizmo();
+
+  // Invoked from File > Load Scene after the user picks a .gltf / .glb path.
+  void set_load_scene_callback(LoadSceneCallback callback);
 
   // Builds ImGui widgets from public engine state and publishes draw data
   // through OverlayHooks for the upcoming light/overlay pass.
@@ -63,14 +70,17 @@ private:
 
   void init_imgui();
   void shutdown_imgui();
+  void draw_menu_bar();
   void draw_dockspace();
   void setup_default_dock_layout(unsigned int dockspace_id);
   void draw_panels(mr::graphics::RenderContext &render_context);
+  void open_load_scene_dialog();
 
   mr::graphics::OverlayHooks *_hooks = nullptr;
   std::vector<std::unique_ptr<Panel>> _panels;
   std::unique_ptr<TransformGizmo> _transform_gizmo;
   mr::graphics::SceneViewport _scene_viewport {};
+  LoadSceneCallback _load_scene_callback;
   bool _imgui_initialized = false;
 };
 

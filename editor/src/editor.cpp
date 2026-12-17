@@ -9,7 +9,9 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
 #include <ImGuizmo.h>
+#include <portable-file-dialogs.h>
 
+#include "path.hpp"
 #include "renderer/window/overlay_hooks.hpp"
 #include "renderer/window/render_context.hpp"
 #include "renderer/window/window.hpp"
@@ -19,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <print>
 
 namespace {
 
@@ -287,6 +290,62 @@ void mr::editor::Editor::remove_transform_gizmo()
   _transform_gizmo.reset();
 }
 
+void mr::editor::Editor::set_load_scene_callback(LoadSceneCallback callback)
+{
+  _load_scene_callback = std::move(callback);
+}
+
+void mr::editor::Editor::open_load_scene_dialog()
+{
+  if (!_load_scene_callback) {
+    std::println(stderr, "mr-editor: Load Scene requested but no load callback is set");
+    return;
+  }
+
+  const std::string start_dir =
+    std::filesystem::is_directory(path::models_dir) ? path::models_dir.string() : ".";
+
+  // Blocking native dialog (zenity/kdialog on Linux, common dialogs on Windows).
+  const auto selection = pfd::open_file(
+    "Load Scene",
+    start_dir,
+    { "glTF / GLB", "*.gltf *.glb", "All Files", "*" }
+  ).result();
+
+  if (selection.empty()) {
+    return;
+  }
+
+  _load_scene_callback(std::filesystem::path(selection.front()));
+}
+
+void mr::editor::Editor::draw_menu_bar()
+{
+  if (!ImGui::BeginMainMenuBar()) {
+    return;
+  }
+
+  if (ImGui::BeginMenu("File")) {
+    if (ImGui::MenuItem("Load Scene...")) {
+      open_load_scene_dialog();
+    }
+    ImGui::EndMenu();
+  }
+
+  if (ImGui::BeginMenu("Window")) {
+    if (_panels.empty()) {
+      ImGui::MenuItem("(no panels)", nullptr, false, false);
+    } else {
+      for (auto &panel : _panels) {
+        ImGui::MenuItem(panel->name(), nullptr, &panel->visibility());
+      }
+    }
+    ImGui::EndMenu();
+  }
+
+  ImGui::EndMainMenuBar();
+}
+
 void mr::editor::Editor::draw_panels(mr::graphics::RenderContext &render_context)
 {
   for (auto &panel : _panels) {
@@ -304,6 +363,8 @@ void mr::editor::Editor::update(mr::graphics::RenderContext &render_context,
   ImGui::NewFrame();
   ImGuizmo::BeginFrame();
 
+  // Main menu first so WorkPos/WorkSize exclude the bar for the dock host.
+  draw_menu_bar();
   draw_dockspace();
   draw_panels(render_context);
 

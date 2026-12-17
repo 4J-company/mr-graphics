@@ -63,8 +63,16 @@ int main(int argc, const char **argv)
   editor->create_stats_panel();
   editor->create_render_options_panel();
   editor->create_transform_gizmo();
+  editor->set_load_scene_callback([&](const std::filesystem::path &path) {
+    std::println(stderr, "mr-editor: loading scene {}", path.string());
+    auto model = scene->create_model(path);
+    gizmo_model = model;
+    gizmo_transform = model ? model->transform(0) : mr::Matr4f::identity();
+  });
 
-  std::println(stderr, "mr-editor example: docking shell + ImGuizmo (W/E/R); RMB looks, LMB manipulates");
+  std::println(stderr,
+               "mr-editor example: File/Window menus; panels closed by default; "
+               "ImGuizmo (W/E/R); RMB looks, LMB manipulates");
 
   while (not window->window().shouldClose().value) {
     vkfw::pollEvents();
