@@ -19,19 +19,22 @@ CPMAddPackage(
 )
 
 # FreeType for ImGui's higher-quality font rasterizer (IBM Plex).
+# Prefer a package already on the toolchain (Conan / system). Fall back to a
+# minimal CPM build with optional compressors forced off — CPM's OPTIONS are
+# function-local under CMake ≥3.28 FetchContent_MakeAvailable, so CACHE FORCE
+# is required for FT_DISABLE_* to actually apply (otherwise Conan's BZip2 is
+# detected without usable include dirs and ftbzip2.c fails on bzlib.h).
 find_package(Freetype QUIET)
 if (NOT Freetype_FOUND)
+  set(FT_DISABLE_ZLIB TRUE CACHE BOOL "Disable FreeType zlib (ImGui fonts)" FORCE)
+  set(FT_DISABLE_BZIP2 TRUE CACHE BOOL "Disable FreeType bzip2 (ImGui fonts)" FORCE)
+  set(FT_DISABLE_PNG TRUE CACHE BOOL "Disable FreeType PNG (ImGui fonts)" FORCE)
+  set(FT_DISABLE_HARFBUZZ TRUE CACHE BOOL "Disable FreeType HarfBuzz (ImGui fonts)" FORCE)
+  set(FT_DISABLE_BROTLI TRUE CACHE BOOL "Disable FreeType Brotli (ImGui fonts)" FORCE)
   CPMAddPackage(
     NAME freetype
     GITHUB_REPOSITORY freetype/freetype
     GIT_TAG VER-2-13-3
-    OPTIONS
-      "FT_DISABLE_ZLIB TRUE"
-      "FT_DISABLE_BZIP2 TRUE"
-      "FT_DISABLE_PNG TRUE"
-      "FT_DISABLE_HARFBUZZ TRUE"
-      "FT_DISABLE_BROTLI TRUE"
-      "SKIP_INSTALL_ALL TRUE"
   )
   set(MR_EDITOR_FREETYPE_TARGET freetype)
 else()
