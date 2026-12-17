@@ -41,7 +41,9 @@ vk::RenderingAttachmentInfoKHR mr::FileWriter::target_image_info() noexcept
   first_usage = false;
   _current_render_finished_semaphore = _render_finished_semaphore[_image_index].get();
 
-  return image.attachment_info();
+  auto info = image.attachment_info();
+  info.clearValue = {vk::ClearColorValue(_clear_color)};
+  return info;
 }
 
 void mr::FileWriter::present() noexcept

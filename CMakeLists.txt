@@ -31,11 +31,17 @@ file(GLOB_RECURSE HEADERS
 )
 
 # CI clones 4J-company/conan-center-index into the workspace. Its recipe
-# test_package sources are not part of this library.
-list(FILTER SOURCES EXCLUDE REGEX "[/\\\\]conan-center-index[/\\\\]")
-list(FILTER HEADERS EXCLUDE REGEX "[/\\\\]conan-center-index[/\\\\]")
+# test_package sources are not part of this library. Keep editor/examples/docs
+# out of the core library so they can ship as separate targets/repos later.
+list(FILTER SOURCES EXCLUDE REGEX "[/\\\\](conan-center-index|editor|examples|docs)[/\\\\]")
+list(FILTER HEADERS EXCLUDE REGEX "[/\\\\](conan-center-index|editor|examples|docs)[/\\\\]")
 
 add_library(${MR_GRAPHICS_LIB_NAME} ${SOURCES} ${HEADERS})
+
+option(BUILD_EDITOR "Build mr-editor overlay library" ON)
+if (BUILD_EDITOR)
+  add_subdirectory(editor)
+endif()
 
 option(BUILD_EXAMPLES "Build examples" ON)
 if (BUILD_EXAMPLES)

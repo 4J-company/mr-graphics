@@ -18,7 +18,7 @@ class MrGraphicsRecipe(ConanFile):
     options = {"shared": [True, False]}
     default_options = {"shared": False}
 
-    exports_sources = "CMakeLists.txt", "src/*", "cmake/*", "include/*", "examples/*"
+    exports_sources = "CMakeLists.txt", "src/*", "cmake/*", "include/*", "examples/*", "editor/*"
 
     def requirements(self):
         self.requires("fmt/10.2.1")
@@ -29,6 +29,9 @@ class MrGraphicsRecipe(ConanFile):
         self.requires("boost/1.88.0")
 
         self.requires("glfw/3.4")
+
+        # ImGui FreeType font rasterizer (mr-editor IBM Plex).
+        self.requires("freetype/2.13.3")
 
         self.requires("mr-math/1.1.7")
         self.requires("mr-utils/1.1.2")
@@ -56,6 +59,11 @@ class MrGraphicsRecipe(ConanFile):
         if self.settings.os == "Linux":
             self.conf_info.append("tools.build:exelinkflags", "-fuse-ld=mold")
             self.conf_info.append("tools.build:sharedlinkflags", "-fuse-ld=mold")
+
+        # mr-editor only needs FreeType for TTF atlas builds — skip unused codecs.
+        self.options["freetype"].with_png = False
+        self.options["freetype"].with_bzip2 = False
+        self.options["freetype"].with_brotli = False
 
     def layout(self):
         cmake_layout(self)

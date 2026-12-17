@@ -3,6 +3,7 @@
 
 #include "pch.hpp"
 #include <VkBootstrap.h>
+#include <vk_mem_alloc.h>
 
 namespace mr {
 inline namespace graphics {
@@ -14,6 +15,7 @@ inline namespace graphics {
       vkb::PhysicalDevice _phys_device;
 
       CacheFile _pipeline_cache_file;
+      bool _windowing_enabled = true;
 
       // VulkanGlobalState is managed by Application
       friend class Application;
@@ -30,6 +32,7 @@ inline namespace graphics {
       vkb::Device _device;
       vkb::DispatchTable _dispatch_table;
       vk::Queue _queue;
+      uint32_t _queue_family = 0;
       vk::UniquePipelineCache _pipeline_cache;
       VmaAllocator _allocator;
 
@@ -46,6 +49,7 @@ inline namespace graphics {
       vk::Device device() const noexcept { return _device.device; }
       vkb::DispatchTable dispatch_table() const noexcept { return _dispatch_table; }
       vk::Queue queue() const noexcept { return _queue; }
+      uint32_t queue_family() const noexcept { return _queue_family; }
       vk::PipelineCache pipeline_cache() const noexcept { return *_pipeline_cache; }
       VmaAllocator allocator() const noexcept { return _allocator; }
 #ifndef NDEBUG

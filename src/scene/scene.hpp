@@ -197,7 +197,9 @@ inline namespace graphics {
     UniformBuffer & camera_uniform_buffer() const noexcept { return _camera_uniform_buffer; }
 
     using OptionalInputStateReference = std::optional<std::reference_wrapper<const InputState>>;
-    void update(OptionalInputStateReference input_state = std::nullopt) noexcept;
+    // enable_mouse_look: when false, keyboard move still applies but cursor motion does not yaw/pitch.
+    // Useful for editor overlays (ImGuizmo) where free-look on every mouse move fights manipulation.
+    void update(OptionalInputStateReference input_state = std::nullopt, bool enable_mouse_look = true) noexcept;
 
     bool dirty() const noexcept { return _is_buffers_dirty; }
     void dirty(bool d) noexcept { _is_buffers_dirty = d; }

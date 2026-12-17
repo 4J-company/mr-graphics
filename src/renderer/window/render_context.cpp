@@ -575,6 +575,13 @@ mr::SceneHandle mr::RenderContext::create_scene() noexcept
   return ResourceManager<Scene>::get().create(mr::unnamed, *this);
 }
 
+std::unique_ptr<mr::OverlayHooks> mr::RenderContext::create_overlay_hooks(Window &window) noexcept
+{
+  auto hooks = std::make_unique<OverlayHooks>(*this, window);
+  bind_overlay_hooks(hooks.get());
+  return hooks;
+}
+
 void mr::RenderContext::render_lights(const SceneHandle scene, Presenter &presenter)
 {
   ZoneScoped;
@@ -604,6 +611,8 @@ void mr::RenderContext::render_lights(const SceneHandle scene, Presenter &presen
 
     vk::RenderingAttachmentInfoKHR swapchain_image_attachment_info = presenter.target_image_info();
 
+    // Clear the full presenter surface so regions outside the scene viewport stay available
+    // for editor chrome (ImGui). The 3D light pass is clipped to scene_viewport.
     vk::RenderingInfoKHR attachment_info {
       .renderArea = { 0, 0, presenter.extent().width, presenter.extent().height },
       .layerCount = 1,
@@ -613,22 +622,37 @@ void mr::RenderContext::render_lights(const SceneHandle scene, Presenter &presen
 
     _lights_command_unit->beginRendering(&attachment_info);
 
+    const vk::Rect2D scene_rect = presenter.scene_viewport().resolve_rect(presenter.extent());
+    ASSERT(scene_rect.offset.x >= 0);
+    ASSERT(scene_rect.offset.y >= 0);
+    ASSERT(static_cast<uint32_t>(scene_rect.offset.x) + scene_rect.extent.width <= presenter.extent().width);
+    ASSERT(static_cast<uint32_t>(scene_rect.offset.y) + scene_rect.extent.height <= presenter.extent().height);
+
     vk::Viewport viewport {
-      .x = 0, .y = 0,
-      .width = static_cast<float>(presenter.extent().width),
-      .height = static_cast<float>(presenter.extent().height),
+      .x = static_cast<float>(scene_rect.offset.x),
+      .y = static_cast<float>(scene_rect.offset.y),
+      .width = static_cast<float>(scene_rect.extent.width),
+      .height = static_cast<float>(scene_rect.extent.height),
       .minDepth = 0, .maxDepth = 1,
     };
     _lights_command_unit->setViewport(0, viewport);
+    _lights_command_unit->setScissor(0, scene_rect);
 
-    vk::Rect2D scissors {
-      .offset = {0, 0},
-      .extent = {
-        static_cast<uint32_t>(presenter.extent().width),
-        static_cast<uint32_t>(presenter.extent().height),
-      },
-    };
-    _lights_command_unit->setScissor(0, scissors);
+    // When the scene occupies only a subsection, re-clear that rect so it is distinct
+    // from the presenter clear color used by editor chrome outside the viewport.
+    if (not presenter.scene_viewport().uses_full_surface()) {
+      const vk::ClearAttachment scene_clear {
+        .aspectMask = vk::ImageAspectFlagBits::eColor,
+        .colorAttachment = 0,
+        .clearValue = {vk::ClearColorValue(std::array{0.f, 0.f, 0.f, 1.f})},
+      };
+      const vk::ClearRect scene_clear_rect {
+        .rect = scene_rect,
+        .baseArrayLayer = 0,
+        .layerCount = 1,
+      };
+      _lights_command_unit->clearAttachments(scene_clear, scene_clear_rect);
+    }
 
     // shade all
     _lights_command_unit->bindVertexBuffers(0, {_lights_render_data.screen_vbuf.buffer()}, {0});
@@ -639,6 +663,10 @@ void mr::RenderContext::render_lights(const SceneHandle scene, Presenter &presen
         light_handle->shade(_lights_command_unit);
       }
     }, scene->_lights);
+
+    if (_overlay_hooks != nullptr) {
+      _overlay_hooks->record(_lights_command_unit.command_buffer(), presenter.extent());
+    }
 
     _lights_command_unit->endRendering();
 
@@ -1914,22 +1942,19 @@ void mr::RenderContext::render_geometry(const SceneHandle scene, bool is_late_pa
 
     cmd_unit->beginRendering(&attachment_info);
 
+    // Match the light-pass / ImGuizmo rect so world origin lands on the gizmo.
+    const vk::Rect2D scene_rect = _frame_scene_rect.extent.width == 0
+      ? vk::Rect2D{{0, 0}, {_extent.width, _extent.height}}
+      : _frame_scene_rect;
     vk::Viewport viewport {
-      .x = 0, .y = 0,
-      .width = static_cast<float>(_extent.width),
-      .height = static_cast<float>(_extent.height),
+      .x = static_cast<float>(scene_rect.offset.x),
+      .y = static_cast<float>(scene_rect.offset.y),
+      .width = static_cast<float>(scene_rect.extent.width),
+      .height = static_cast<float>(scene_rect.extent.height),
       .minDepth = 0, .maxDepth = 1,
     };
     cmd_unit->setViewport(0, viewport);
-
-    vk::Rect2D scissors {
-      .offset = {0, 0},
-      .extent = {
-        static_cast<uint32_t>(_extent.width),
-        static_cast<uint32_t>(_extent.height),
-      },
-    };
-    cmd_unit->setScissor(0, scissors);
+    cmd_unit->setScissor(0, scene_rect);
 
     if (not is_late_pass) {
       render_bound_boxes(scene);
@@ -2086,9 +2111,15 @@ void mr::RenderContext::render(const SceneHandle scene, Presenter &presenter)
 
   calculate_prev_stat(scene);
 
+  // GBuffers / depth must match the presenter (swapchain) size so light-pass
+  // input attachments share framebuffer coordinates with the offset scene viewport.
+  // Projection aspect still follows the scene subsection.
+  _frame_scene_rect = presenter.scene_viewport().resolve_rect(presenter.extent());
   resize(presenter.extent());
+  const Extent scene_ext = presenter.scene_extent();
   // NOTE: Camera UBO is already updated and this resize will only affect next frame
-  scene->_camera.cam().projection().resize((float)_extent.width / _extent.height);
+  scene->_camera.cam().projection().resize(
+    static_cast<float>(scene_ext.width) / static_cast<float>(scene_ext.height));
 
   // ------------------------------------------------
   // Frusum culling of previously visible objects
