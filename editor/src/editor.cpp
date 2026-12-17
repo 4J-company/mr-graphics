@@ -306,17 +306,21 @@ void mr::editor::Editor::open_load_scene_dialog()
     std::filesystem::is_directory(path::models_dir) ? path::models_dir.string() : ".";
 
   // Blocking native dialog (zenity/kdialog on Linux, common dialogs on Windows).
+  // Multiselect: each chosen .gltf/.glb is passed to the host callback in order.
   const auto selection = pfd::open_file(
     "Load Scene",
     start_dir,
-    { "glTF / GLB", "*.gltf *.glb", "All Files", "*" }
+    { "glTF / GLB", "*.gltf *.glb", "All Files", "*" },
+    pfd::opt::multiselect
   ).result();
 
   if (selection.empty()) {
     return;
   }
 
-  _load_scene_callback(std::filesystem::path(selection.front()));
+  for (const auto &chosen : selection) {
+    _load_scene_callback(std::filesystem::path(chosen));
+  }
 }
 
 void mr::editor::Editor::draw_menu_bar()
