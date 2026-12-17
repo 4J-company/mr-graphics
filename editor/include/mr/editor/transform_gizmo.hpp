@@ -44,7 +44,8 @@ public:
 
 private:
   GizmoOperation _operation = GizmoOperation::Translate;
-  GizmoMode _mode = GizmoMode::Local;
+  // World axes match the engine camera up; Local follows a possibly rotated mesh node.
+  GizmoMode _mode = GizmoMode::World;
   bool _visible = true;
   bool _edited = false;
   bool _using = false;

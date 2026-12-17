@@ -96,8 +96,9 @@ void mr::editor::TransformGizmo::on_update(const mr::graphics::SceneViewport &vi
   camera_to_gizmo(proj, proj16);
   model_to_gizmo(matrix, matrix16);
 
-  // Vertex shader flips clip Y after projection (`gl_Position.y = -y`).
-  proj16[5] *= -1.f;
+  // Do not flip proj Y here. ImGuizmo maps OpenGL NDC into ImGui's Y-down
+  // screen space; the engine's `gl_Position.y = -y` does the same for Vulkan,
+  // so an extra proj[5] *= -1 inverted the gizmo axes on screen.
 
   ImGui::SetNextWindowPos(ImVec2(static_cast<float>(viewport.x), static_cast<float>(viewport.y)));
   ImGui::SetNextWindowSize(ImVec2(static_cast<float>(extent.width), static_cast<float>(extent.height)));
