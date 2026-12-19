@@ -91,10 +91,9 @@ inline namespace graphics {
       uint32_t meshes_render_info_id = BindlessDescriptorSet::invalid_id;
     };
 
-  public:
-    static inline constexpr int max_scene_instances = 1'000'000;
-
   private:
+    uint32_t _max_scene_instances = 0;
+
     RenderContext *_parent = nullptr;
 
     // For statistic

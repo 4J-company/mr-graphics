@@ -25,7 +25,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-from batch_mr_graphics_bench import resolve_bench_config  # noqa: E402
+from batch_mr_graphics_bench import positive_int, resolve_bench_config  # noqa: E402
 
 BATCH_SCRIPT = SCRIPTS / "batch_mr_graphics_bench.py"
 MERGE_SCRIPT = SCRIPTS / "merge_results.py"
@@ -53,7 +53,13 @@ def run_cmd(argv: list[str], label: str) -> None:
         raise SystemExit(proc.returncode)
 
 
-def batch_common_args(args: argparse.Namespace, scenes: Path) -> list[str]:
+def runs_for_preset(args: argparse.Namespace, preset: str) -> int:
+    if preset == "accuracy":
+        return args.acc_runs if args.acc_runs is not None else args.runs
+    return args.perf_runs if args.perf_runs is not None else args.runs
+
+
+def batch_common_args(args: argparse.Namespace, scenes: Path, preset: str) -> list[str]:
     argv = [
         sys.executable,
         str(BATCH_SCRIPT),
@@ -62,6 +68,7 @@ def batch_common_args(args: argparse.Namespace, scenes: Path) -> list[str]:
         f"--assets-base={args.assets_base}",
         f"--warmup={args.warmup}",
         f"--measure={args.measure}",
+        f"--runs={runs_for_preset(args, preset)}",
     ]
     for bound in OC_BOUNDS:
         argv.append(f"--oc-bounds={bound}")
@@ -73,7 +80,7 @@ def batch_common_args(args: argparse.Namespace, scenes: Path) -> list[str]:
 
 
 def run_batch(args: argparse.Namespace, scenes: Path, preset: str, out: Path) -> None:
-    argv = batch_common_args(args, scenes)
+    argv = batch_common_args(args, scenes, preset)
     argv.extend([f"--preset={preset}", f"--out={out}"])
     run_cmd(argv, f"batch preset={preset} interleaved bounds")
 
@@ -213,6 +220,24 @@ def main() -> int:
     )
     p.add_argument("--warmup", type=int, default=50)
     p.add_argument("--measure", type=int, default=150)
+    p.add_argument(
+        "--runs",
+        type=positive_int,
+        default=1,
+        help="Default repeats per scene when --acc-runs / --perf-runs are omitted (default: 1)",
+    )
+    p.add_argument(
+        "--acc-runs",
+        type=positive_int,
+        default=None,
+        help="Accuracy repeats per scene (default: --runs)",
+    )
+    p.add_argument(
+        "--perf-runs",
+        type=positive_int,
+        default=None,
+        help="Perf repeats per scene (default: --runs)",
+    )
     p.add_argument("--timeout", type=float, default=None)
     p.add_argument("--xvfb", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument(

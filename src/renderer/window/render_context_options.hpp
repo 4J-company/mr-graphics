@@ -85,6 +85,8 @@ inline namespace graphics {
     // Temporary workaround while instances buffers sizes are not dynamic.
     // 256 covers the reused meshes in these scenes (Emerald 201, Bistro 84).
     uint32_t max_instance_number_per_object = 256;
+    // Capacity of scene-wide instance buffers. Default matches the old fixed limit.
+    uint32_t max_scene_instances = 1'000'000;
   };
 } // end of 'graphics' namespace
 } // end of 'mr' namespace

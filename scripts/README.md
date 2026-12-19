@@ -46,6 +46,7 @@ Typical configs:
 
 - `default_scenes.json` / `default_scenes_and_kittens.json` — accuracy (fewer frames).
 - `*_for_perf.json` — same views, larger `warmup`/`measure` (e.g. 100 / 1000).
+- `extended_models.json` / `extended_models_for_perf.json` — the 7 default views plus bistro, emerald, sponza, caldera, sphere, and cube.
 
 For a fair `full` run, prefer **separate** configs: `--acc-scene=...` and `--perf-scene=..._for_perf.json`.
 
@@ -107,7 +108,7 @@ Useful flags:
 - `--msoc-tile-size='[8, 8]'`, `--msoc-tiles-per-thread=8`, `--msoc-with-hiz-coarse`.
 - `--disable-occlusion-culling` — reference without late OC.
 - `--resolution=1920x1080` — override JSON resolution.
-- `--warmup` / `--measure` (default 50 / 150), `--timeout`, `--dry-run`, `--no-xvfb`.
+- `--warmup` / `--measure` (default 50 / 150), `--runs` (repeat each scene and average; default 1), `--timeout`, `--dry-run`, `--no-xvfb`.
 
 Batch default `--assets-base` is `../assets`; orchestrators usually pass `bin/models` explicitly.
 
@@ -201,6 +202,7 @@ Default scenes (if none given): `default_scenes_and_kittens.json` / `*_for_perf.
 - Variants from `--msoc-params-config` (default `bench_configs/msoc_params_config.json`) plus `hiz` and `None`.
 - `--msoc-extend` — also emit MSOC stage timings and `mean_msoc_tiles_number`.
 - `--preset` is required (`acc` / `perf` / `full`).
+- `--acc-runs` / `--perf-runs` — repeats per scene for each preset (each falls back to `--runs`, default 1). The CSV stores the average of those repeats.
 - Output grouped by scene: scene1×hiz, scene1×msoc, …
 
 ---
