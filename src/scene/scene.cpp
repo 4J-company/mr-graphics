@@ -4,14 +4,15 @@
 
 mr::Scene::Scene(RenderContext &render_context)
   : _parent(&render_context)
+  , _max_scene_instances(render_context.config().max_scene_instances)
   , _camera_uniform_buffer(_parent->vulkan_state(), sizeof(ShaderCameraData))
   , _transfer_command_unit(_parent->vulkan_state())
   , _transfers_semaphore(_parent->vulkan_state().device().createSemaphoreUnique({}).value)
-  , _transforms(_parent->vulkan_state(), max_scene_instances * sizeof(mr::Matr4f))
-  , _bound_boxes(_parent->vulkan_state(), max_scene_instances * sizeof(AABBf))
-  , _bound_spheres(_parent->vulkan_state(), max_scene_instances * sizeof(AABBf))
-  , _visibility(_parent->vulkan_state(), max_scene_instances * sizeof(uint32_t))
-  , _counters_buffer(_parent->vulkan_state(), max_scene_instances * sizeof(uint32_t),
+  , _transforms(_parent->vulkan_state(), _max_scene_instances * sizeof(mr::Matr4f))
+  , _bound_boxes(_parent->vulkan_state(), _max_scene_instances * sizeof(AABBf))
+  , _bound_spheres(_parent->vulkan_state(), _max_scene_instances * sizeof(AABBf))
+  , _visibility(_parent->vulkan_state(), _max_scene_instances * sizeof(uint32_t))
+  , _counters_buffer(_parent->vulkan_state(), _max_scene_instances * sizeof(uint32_t),
                      vk::BufferUsageFlagBits::eStorageBuffer |
                      vk::BufferUsageFlagBits::eIndirectBuffer |
                      vk::BufferUsageFlagBits::eTransferSrc)
@@ -30,12 +31,12 @@ mr::Scene::Scene(RenderContext &render_context)
   if (is_render_option_enabled(_parent->options(), RenderOptions::EnableCullingVisualiztion)) {
     // TODO(dk6): Try change uint int to byte && use dynamic buffer
     _occluded_instances_state_buffer = StorageBuffer(_parent->vulkan_state(),
-                                                     sizeof(uint32_t) * max_scene_instances);
+                                                     sizeof(uint32_t) * _max_scene_instances);
     _occluded_instances_state_buffer_id =
       _parent->bindless_set().register_resource(&_occluded_instances_state_buffer);
 
     // fill by 1
-    std::vector<uint32_t> data(max_scene_instances, 0b10001);
+    std::vector<uint32_t> data(_max_scene_instances, 0b10001);
     CommandUnit cmd_unit(_parent->vulkan_state());
     cmd_unit.begin();
     _occluded_instances_state_buffer.write(cmd_unit, std::span(data));
@@ -93,27 +94,27 @@ mr::ModelHandle mr::Scene::create_model(std::fs::path filename) noexcept
     if (is_new_pipeline) {
       // TODO(dk6): I think max_scene_instances is too big number here. But anyway we must use dynamic buffers
       draw.instances_data_buffer = StorageBuffer(_parent->vulkan_state(),
-                                                sizeof(MeshInstanceCullingData) * max_scene_instances,
+                                                sizeof(MeshInstanceCullingData) * _max_scene_instances,
                                                 vk::BufferUsageFlagBits::eStorageBuffer |
                                                 vk::BufferUsageFlagBits::eTransferDst |
                                                 vk::BufferUsageFlagBits::eTransferSrc);
       draw.meshes_data_buffer = StorageBuffer(_parent->vulkan_state(),
-                                           sizeof(MeshCullingData) * max_scene_instances,
+                                           sizeof(MeshCullingData) * _max_scene_instances,
                                            vk::BufferUsageFlagBits::eStorageBuffer |
                                            vk::BufferUsageFlagBits::eTransferDst);
       draw.draw_commands_buffer = StorageBuffer(_parent->vulkan_state(),
-                                                sizeof(vk::DrawIndexedIndirectCommand) * max_scene_instances,
+                                                sizeof(vk::DrawIndexedIndirectCommand) * _max_scene_instances,
                                                 vk::BufferUsageFlagBits::eStorageBuffer |
                                                 vk::BufferUsageFlagBits::eIndirectBuffer);
       draw.draw_visibility_buffer = StorageBuffer(_parent->vulkan_state(),
-                                                  sizeof(uint32_t) * max_scene_instances,
+                                                  sizeof(uint32_t) * _max_scene_instances,
                                                   vk::BufferUsageFlagBits::eStorageBuffer);
       draw.draw_prefix_buffer = StorageBuffer(_parent->vulkan_state(),
-                                              sizeof(uint32_t) * max_scene_instances,
+                                              sizeof(uint32_t) * _max_scene_instances,
                                               vk::BufferUsageFlagBits::eStorageBuffer);
       for (uint32_t i = 0; i < draw.scan_aux_buffers.size(); i++) {
         draw.scan_aux_buffers[i] = StorageBuffer(_parent->vulkan_state(),
-                                                 sizeof(uint32_t) * max_scene_instances,
+                                                 sizeof(uint32_t) * _max_scene_instances,
                                                  vk::BufferUsageFlagBits::eStorageBuffer);
       }
 
@@ -123,17 +124,17 @@ mr::ModelHandle mr::Scene::create_model(std::fs::path filename) noexcept
         MsocTileBuffers msoc {};
         const auto storage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
         msoc.tile_count_buffer = StorageBuffer(_parent->vulkan_state(),
-                                               sizeof(uint32_t) * max_scene_instances, storage);
+                                               sizeof(uint32_t) * _max_scene_instances, storage);
         msoc.tile_dims_buffer = StorageBuffer(_parent->vulkan_state(),
-                                              sizeof(uint32_t) * 2 * max_scene_instances, storage);
+                                              sizeof(uint32_t) * 2 * _max_scene_instances, storage);
         msoc.tile_offset_buffer = StorageBuffer(_parent->vulkan_state(),
-                                                sizeof(uint32_t) * (max_scene_instances + 1), storage);
+                                                sizeof(uint32_t) * (_max_scene_instances + 1), storage);
         msoc.visible_flag_buffer = StorageBuffer(_parent->vulkan_state(),
-                                                 sizeof(uint32_t) * max_scene_instances, storage);
+                                                 sizeof(uint32_t) * _max_scene_instances, storage);
         msoc.screen_rect_buffer = StorageBuffer(_parent->vulkan_state(),
-                                                sizeof(float) * 4 * max_scene_instances, storage);
+                                                sizeof(float) * 4 * _max_scene_instances, storage);
         msoc.query_depth_buffer = StorageBuffer(_parent->vulkan_state(),
-                                                sizeof(float) * max_scene_instances, storage);
+                                                sizeof(float) * _max_scene_instances, storage);
         msoc.msoc_dispatch_cmd_index = _current_counter_index;
         _current_counter_index += 3;
 
@@ -155,7 +156,7 @@ mr::ModelHandle mr::Scene::create_model(std::fs::path filename) noexcept
         draw.scan_aux_buffer_ids[i] = _parent->bindless_set().register_resource(&draw.scan_aux_buffers[i]);
       }
 
-      draw.meshes_render_info = StorageBuffer(_parent->vulkan_state(), sizeof(Mesh::RenderInfo) * max_scene_instances);
+      draw.meshes_render_info = StorageBuffer(_parent->vulkan_state(), sizeof(Mesh::RenderInfo) * _max_scene_instances);
       draw.meshes_render_info_id = _parent->bindless_set().register_resource(&draw.meshes_render_info);
     }
     const auto &mesh = model_mesh.mesh;
@@ -197,6 +198,8 @@ mr::ModelHandle mr::Scene::create_model(std::fs::path filename) noexcept
 }
 
 uint32_t mr::Scene::add_model_instance(ModelHandle model, Matr4f transform) noexcept {
+  ASSERT(_transforms_data.size() < _max_scene_instances, "Scene instance capacity exceeded",
+         _transforms_data.size(), _max_scene_instances);
   uint32_t index = model->_transforms_data.size();
   model->_transforms_data.emplace_back(transform);
   // Not it will works incorrect in multithreading

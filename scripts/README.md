@@ -13,6 +13,7 @@ Run from the **repo root**.
 | `test_msoc_options.py` | Grid over `tile_size × tiles_per_thread` for MSOC |
 | `test_hiz_oc_bound.py` | Compare bounds: Box / Sphere / DynamicBest / Both |
 | `bench_oc_types.py` | Compare OC types (HiZ vs MSOC variants vs no OC) |
+| `plot_oc_types.py` | PNG charts from an `oc_types*.csv` (speedup, accuracy, cull time, models+light) |
 | `tuning_msoc.sh` | Wrapper: four `test_msoc_options` runs (msoc / coarse / adaptive / adaptive+coarse) |
 
 Orchestrators call `batch_mr_graphics_bench.py` and, for `full` / `--with-perf`, `merge_results.py`. Intermediate CSVs go under `bench_results/` at the repo root.
@@ -46,6 +47,7 @@ Typical configs:
 
 - `default_scenes.json` / `default_scenes_and_kittens.json` — accuracy (fewer frames).
 - `*_for_perf.json` — same views, larger `warmup`/`measure` (e.g. 100 / 1000).
+- `extended_models.json` / `extended_models_for_perf.json` — the 7 default views plus bistro, emerald, sponza, caldera, sphere, and cube.
 
 For a fair `full` run, prefer **separate** configs: `--acc-scene=...` and `--perf-scene=..._for_perf.json`.
 
@@ -83,7 +85,7 @@ Common binary flags (via batch): `--print-stat`, `--enable-culling-stat`, `--fra
 3. First `warmup` frames are dropped; remaining frames use an arithmetic mean.
 4. Bare `nan`/`inf` from C++ JSON are coerced to `null` so parsing does not fail.
 
-Useful CSV columns: `mean_occlusion_culling_accuracy`, `mean_oc_culling_gpu_time_ms`, `mean_gpu_rendering_time_ms`, object counters, and (for MSOC) per-stage timings / `mean_msoc_tiles_number`.
+Useful CSV columns: `mean_occlusion_culling_accuracy`, `mean_oc_culling_gpu_time_ms`, `mean_gpu_rendering_time_ms`, `mean_gpu_models_time_ms`, `mean_gpu_shading_time_ms`, object counters, and (for MSOC) per-stage timings / `mean_msoc_tiles_number`.
 
 ---
 
@@ -107,7 +109,7 @@ Useful flags:
 - `--msoc-tile-size='[8, 8]'`, `--msoc-tiles-per-thread=8`, `--msoc-with-hiz-coarse`.
 - `--disable-occlusion-culling` — reference without late OC.
 - `--resolution=1920x1080` — override JSON resolution.
-- `--warmup` / `--measure` (default 50 / 150), `--timeout`, `--dry-run`, `--no-xvfb`.
+- `--warmup` / `--measure` (default 50 / 150), `--runs` (repeat each scene and average; default 1), `--timeout`, `--dry-run`, `--no-xvfb`.
 
 Batch default `--assets-base` is `../assets`; orchestrators usually pass `bin/models` explicitly.
 
@@ -120,7 +122,7 @@ Batch default `--assets-base` is `../assets`; orchestrators usually pass `bin/mo
 ```bash
 ./scripts/merge_results.py \
   --perf perf.csv --accuracy acc.csv --out merged.csv \
-  --perf-fields mean_oc_culling_gpu_time_ms mean_gpu_rendering_time_ms \
+  --perf-fields mean_oc_culling_gpu_time_ms mean_gpu_rendering_time_ms mean_gpu_models_time_ms mean_gpu_shading_time_ms \
   --accuracy-fields mean_occlusion_culling_accuracy mean_really_visible_objects_number
 ```
 
@@ -201,6 +203,7 @@ Default scenes (if none given): `default_scenes_and_kittens.json` / `*_for_perf.
 - Variants from `--msoc-params-config` (default `bench_configs/msoc_params_config.json`) plus `hiz` and `None`.
 - `--msoc-extend` — also emit MSOC stage timings and `mean_msoc_tiles_number`.
 - `--preset` is required (`acc` / `perf` / `full`).
+- `--acc-runs` / `--perf-runs` — repeats per scene for each preset (each falls back to `--runs`, default 1). The CSV stores the average of those repeats.
 - Output grouped by scene: scene1×hiz, scene1×msoc, …
 
 ---
@@ -223,6 +226,14 @@ Default scenes (if none given): `default_scenes_and_kittens.json` / `*_for_perf.
 ./scripts/bench_oc_types.py --acc-scene=... --perf-scene=... --preset=full \
   --out bench_results/oc_types_full.csv
 ```
+
+**Plot OC-type charts:**
+
+```bash
+python3 scripts/plot_oc_types.py --csv bench_results/oc_types_extended_full.csv
+```
+
+Without `--csv`, the script takes the newest `bench_results/oc_types*.csv`. PNG files go to `bench_results/plots_<csv stem>/`. Time charts split scenes by order of magnitude (fractions / units / tens / hundreds of ms), so a heavy scene is isolated only when its peak is on another scale. Draw time is `perf_mean_gpu_models_time_ms + perf_mean_gpu_shading_time_ms`.
 
 **Compare bounds (independent of MSOC tile grid):**
 
@@ -261,6 +272,6 @@ Default scenes (if none given): `default_scenes_and_kittens.json` / `*_for_perf.
   --out /tmp/perf.csv
 
 ./scripts/merge_results.py --perf /tmp/perf.csv --accuracy /tmp/acc.csv --out /tmp/merged.csv \
-  --perf-fields mean_oc_culling_gpu_time_ms mean_gpu_rendering_time_ms \
+  --perf-fields mean_oc_culling_gpu_time_ms mean_gpu_rendering_time_ms mean_gpu_models_time_ms mean_gpu_shading_time_ms \
   --accuracy-fields mean_occlusion_culling_accuracy
 ```

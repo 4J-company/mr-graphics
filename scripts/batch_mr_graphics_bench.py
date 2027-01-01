@@ -174,6 +174,20 @@ def mean(xs: Iterable[float]) -> float:
     return sum(xs_list) / len(xs_list)
 
 
+def average_aggregates(aggs: list[dict[str, float]]) -> dict[str, float]:
+    if not aggs:
+        raise ValueError("No aggregates to average")
+    keys = aggs[0].keys()
+    return {key: mean(agg[key] for agg in aggs) for key in keys}
+
+
+def positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return parsed
+
+
 def format_csv_numeric(v: float) -> str:
     """Round to 4 decimal places for CSV (compact trailing-zero strip)."""
     if math.isnan(v) or math.isinf(v):
@@ -411,6 +425,12 @@ def main() -> int:
     p.add_argument("--preset", choices=("perf", "accuracy"), required=True)
     p.add_argument("--warmup", type=int, default=50)
     p.add_argument("--measure", type=int, default=150)
+    p.add_argument(
+        "--runs",
+        type=positive_int,
+        default=1,
+        help="Repeat each scene this many times and average the per-run means (default: 1)",
+    )
     p.add_argument("--timeout", type=float, default=None)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--xvfb", action=argparse.BooleanOptionalAction, default=True, help="Wrap with xvfb-run -a")
@@ -490,7 +510,7 @@ def main() -> int:
     n_fail = 0
     oc_bounds_list: list[str | None] = list(args.oc_bounds) if args.oc_bounds else [None]
     total_scenes = len(bench_scenes)
-    total_runs = total_scenes * len(oc_bounds_list)
+    total_runs = total_scenes * len(oc_bounds_list) * args.runs
 
     with args.out.open("w", newline="", encoding="utf-8") as fcsv:
         w = csv.DictWriter(fcsv, fieldnames=fieldnames, extrasaction="ignore")
@@ -502,7 +522,8 @@ def main() -> int:
                 f"mr-graphics bench: {total_scenes} scenes × {len(oc_bounds_list)} bound(s) "
                 f"[{bounds_label}], preset={args.preset}, "
                 f"{args.warmup + args.measure} frames per run "
-                f"(warmup {args.warmup}, measure {args.measure})"
+                f"(warmup {args.warmup}, measure {args.measure}), "
+                f"{args.runs} run(s) per scene"
                 + ("; interleaved scene×bound" if len(oc_bounds_list) > 1 else ""),
                 file=sys.stderr,
             )
@@ -515,96 +536,111 @@ def main() -> int:
             warmup, measure = effective_frames(s, args.warmup, args.measure)
 
             for oc_bound in oc_bounds_list:
-                run_idx += 1
-                argv, run_exe = build_argv(
-                    example_exe,
-                    simple_bench_exe,
-                    s,
-                    model,
-                    args.preset,
-                    warmup,
-                    measure,
-                    args.xvfb,
-                    args.bench_instances_number,
-                    oc_bound,
-                    args.oc_type,
-                    args.msoc_tile_size,
-                    args.msoc_tiles_per_thread,
-                    args.msoc_with_hiz_coarse,
-                    args.disable_occlusion_culling,
-                    args.resolution,
-                )
-                cwd = run_exe.parent
-                stats_path = cwd / STATS_JSON
                 bound_tag = oc_bound or "default"
+                run_aggs: list[dict[str, float]] = []
+                scene_failed = False
+
+                for repeat_idx in range(1, args.runs + 1):
+                    run_idx += 1
+                    argv, run_exe = build_argv(
+                        example_exe,
+                        simple_bench_exe,
+                        s,
+                        model,
+                        args.preset,
+                        warmup,
+                        measure,
+                        args.xvfb,
+                        args.bench_instances_number,
+                        oc_bound,
+                        args.oc_type,
+                        args.msoc_tile_size,
+                        args.msoc_tiles_per_thread,
+                        args.msoc_with_hiz_coarse,
+                        args.disable_occlusion_culling,
+                        args.resolution,
+                    )
+                    cwd = run_exe.parent
+                    stats_path = cwd / STATS_JSON
+
+                    if args.dry_run:
+                        print(" ".join(shlex.quote(x) for x in argv))
+                        continue
+
+                    print(
+                        f"[{run_idx}/{total_runs}] run: {scene_name} oc_bounds={bound_tag} "
+                        f"repeat={repeat_idx}/{args.runs} ({model.name}), "
+                        f"warmup={warmup}, measure={measure}, please wait",
+                        file=sys.stderr,
+                    )
+                    stats_path.unlink(missing_ok=True)
+
+                    try:
+                        proc = subprocess.run(
+                            argv,
+                            cwd=str(cwd),
+                            capture_output=True,
+                            text=True,
+                            timeout=args.timeout,
+                            check=False,
+                        )
+                    except subprocess.TimeoutExpired:
+                        scene_failed = True
+                        print(
+                            f"[{run_idx}/{total_runs}] TIMEOUT preset={args.preset} "
+                            f"{scene_name} oc_bounds={bound_tag} repeat={repeat_idx}/{args.runs}",
+                            file=sys.stderr,
+                        )
+                        break
+
+                    if proc.returncode != 0:
+                        scene_failed = True
+                        err_tail = (proc.stderr or "")[-800:]
+                        print(
+                            f"[{run_idx}/{total_runs}] FAIL rc={proc.returncode} preset={args.preset} "
+                            f"{scene_name} oc_bounds={bound_tag} repeat={repeat_idx}/{args.runs}\n{err_tail}",
+                            file=sys.stderr,
+                        )
+                        break
+
+                    if not stats_path.is_file():
+                        scene_failed = True
+                        print(
+                            f"[{run_idx}/{total_runs}] FAIL missing {stats_path} preset={args.preset} "
+                            f"{scene_name} oc_bounds={bound_tag} repeat={repeat_idx}/{args.runs}",
+                            file=sys.stderr,
+                        )
+                        break
+
+                    raw = stats_path.read_text(encoding="utf-8")
+                    try:
+                        records = parse_concat_json_objects(raw)
+                        agg = aggregate_frames(records, warmup, measure)
+                    except ValueError as e:
+                        scene_failed = True
+                        print(
+                            f"[{run_idx}/{total_runs}] FAIL stats preset={args.preset} "
+                            f"{scene_name} oc_bounds={bound_tag} repeat={repeat_idx}/{args.runs}: {e}",
+                            file=sys.stderr,
+                        )
+                        break
+
+                    run_aggs.append(agg)
+                    print(
+                        f"[{run_idx}/{total_runs}] done: {scene_name} oc_bounds={bound_tag} "
+                        f"repeat={repeat_idx}/{args.runs} ({model.name}), "
+                        f"{total_runs - run_idx} run(s) left",
+                        file=sys.stderr,
+                    )
 
                 if args.dry_run:
-                    print(" ".join(shlex.quote(x) for x in argv))
                     continue
 
-                print(
-                    f"[{run_idx}/{total_runs}] run: {scene_name} oc_bounds={bound_tag} ({model.name}), "
-                    f"warmup={warmup}, measure={measure}, please wait",
-                    file=sys.stderr,
-                )
-                stats_path.unlink(missing_ok=True)
-
-                try:
-                    proc = subprocess.run(
-                        argv,
-                        cwd=str(cwd),
-                        capture_output=True,
-                        text=True,
-                        timeout=args.timeout,
-                        check=False,
-                    )
-                except subprocess.TimeoutExpired:
+                if scene_failed or len(run_aggs) != args.runs:
                     n_fail += 1
-                    print(
-                        f"[{run_idx}/{total_runs}] TIMEOUT preset={args.preset} "
-                        f"{scene_name} oc_bounds={bound_tag}",
-                        file=sys.stderr,
-                    )
                     continue
 
-                if proc.returncode != 0:
-                    n_fail += 1
-                    err_tail = (proc.stderr or "")[-800:]
-                    print(
-                        f"[{run_idx}/{total_runs}] FAIL rc={proc.returncode} preset={args.preset} "
-                        f"{scene_name} oc_bounds={bound_tag}\n{err_tail}",
-                        file=sys.stderr,
-                    )
-                    continue
-
-                if not stats_path.is_file():
-                    n_fail += 1
-                    print(
-                        f"[{run_idx}/{total_runs}] FAIL missing {stats_path} preset={args.preset} "
-                        f"{scene_name} oc_bounds={bound_tag}",
-                        file=sys.stderr,
-                    )
-                    continue
-
-                raw = stats_path.read_text(encoding="utf-8")
-                try:
-                    records = parse_concat_json_objects(raw)
-                    agg = aggregate_frames(records, warmup, measure)
-                except ValueError as e:
-                    n_fail += 1
-                    print(
-                        f"[{run_idx}/{total_runs}] FAIL stats preset={args.preset} "
-                        f"{scene_name} oc_bounds={bound_tag}: {e}",
-                        file=sys.stderr,
-                    )
-                    continue
-
-                print(
-                    f"[{run_idx}/{total_runs}] done: {scene_name} oc_bounds={bound_tag} ({model.name}), "
-                    f"{total_runs - run_idx} run(s) left",
-                    file=sys.stderr,
-                )
-
+                agg = average_aggregates(run_aggs)
                 row: dict[str, Any] = {
                     "scene_name": scene_name,
                     "preset": args.preset,

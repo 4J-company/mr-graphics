@@ -29,14 +29,19 @@ SCRIPTS = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from batch_mr_graphics_bench import resolve_bench_config  # noqa: E402
+from batch_mr_graphics_bench import positive_int, resolve_bench_config  # noqa: E402
 
 BATCH_SCRIPT = SCRIPTS / "batch_mr_graphics_bench.py"
 MERGE_SCRIPT = SCRIPTS / "merge_results.py"
 BENCH_RESULTS = REPO_ROOT / "bench_results"
 DEFAULT_MSOC_PARAMS_CONFIG = REPO_ROOT / "bench_configs/msoc_params_config.json"
 
-PERF_FIELDS = ("mean_oc_culling_gpu_time_ms", "mean_gpu_rendering_time_ms")
+PERF_FIELDS = (
+    "mean_oc_culling_gpu_time_ms",
+    "mean_gpu_rendering_time_ms",
+    "mean_gpu_models_time_ms",
+    "mean_gpu_shading_time_ms",
+)
 ACC_FIELDS = (
     "mean_total_objects_number",
     "mean_objects_inside_frustum",
@@ -132,7 +137,13 @@ def load_oc_variants(config_path: Path) -> list[OcVariant]:
     return variants
 
 
-def batch_common_args(args: argparse.Namespace, scenes_path: Path) -> list[str]:
+def runs_for_preset(args: argparse.Namespace, preset: str) -> int:
+    if preset == "accuracy":
+        return args.acc_runs if args.acc_runs is not None else args.runs
+    return args.perf_runs if args.perf_runs is not None else args.runs
+
+
+def batch_common_args(args: argparse.Namespace, scenes_path: Path, preset: str) -> list[str]:
     argv = [
         sys.executable,
         str(BATCH_SCRIPT),
@@ -141,6 +152,7 @@ def batch_common_args(args: argparse.Namespace, scenes_path: Path) -> list[str]:
         f"--assets-base={args.assets_base}",
         f"--warmup={args.warmup}",
         f"--measure={args.measure}",
+        f"--runs={runs_for_preset(args, preset)}",
     ]
     if args.timeout is not None:
         argv.append(f"--timeout={args.timeout}")
@@ -160,7 +172,7 @@ def run_batch(
     variant: OcVariant,
     out: Path,
 ) -> None:
-    argv = batch_common_args(args, scenes_path)
+    argv = batch_common_args(args, scenes_path, preset)
     argv.extend(
         [
             f"--preset={preset}",
@@ -373,6 +385,24 @@ def main() -> int:
     )
     p.add_argument("--warmup", type=int, default=50)
     p.add_argument("--measure", type=int, default=150)
+    p.add_argument(
+        "--runs",
+        type=positive_int,
+        default=1,
+        help="Default repeats per scene when --acc-runs / --perf-runs are omitted (default: 1)",
+    )
+    p.add_argument(
+        "--acc-runs",
+        type=positive_int,
+        default=None,
+        help="Accuracy repeats per scene (default: --runs)",
+    )
+    p.add_argument(
+        "--perf-runs",
+        type=positive_int,
+        default=None,
+        help="Perf repeats per scene (default: --runs)",
+    )
     p.add_argument("--timeout", type=float, default=None)
     p.add_argument("--xvfb", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--dry-run", action="store_true", help="Print batch commands without running benches")
@@ -417,7 +447,8 @@ def main() -> int:
     print(
         f"oc-type bench: {len(variants)} variants ({variant_names}), preset={args.preset}, "
         f"scenes: {', '.join(scene_desc)}, msoc_extend={args.msoc_extend}, "
-        f"msoc_params={msoc_params_path.name}",
+        f"msoc_params={msoc_params_path.name}, "
+        f"acc_runs={runs_for_preset(args, 'accuracy')}, perf_runs={runs_for_preset(args, 'perf')}",
         file=sys.stderr,
     )
 

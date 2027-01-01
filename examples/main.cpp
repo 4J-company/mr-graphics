@@ -73,6 +73,9 @@ int main(int argc, const char **argv)
   }
   config.msoc_tile_size = options.msoc_tile_size;
   config.msoc_tiles_per_thread = options.msoc_tiles_per_thread;
+  if (options.bench_instances_number.has_value()) {
+    config.max_instance_number_per_object = *options.bench_instances_number;
+  }
 
   auto render_context = app.create_render_context(render_context_extent, config);
 

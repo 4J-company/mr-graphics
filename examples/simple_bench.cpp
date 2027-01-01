@@ -78,6 +78,9 @@ int main(int argc, const char **argv)
   config.msoc_tiles_per_thread = options.msoc_tiles_per_thread;
   uint32_t models_number = options.bench_instances_number.value_or(1'000);
   config.max_instance_number_per_object = models_number;
+  if (models_number > config.max_scene_instances) {
+    config.max_scene_instances = models_number;
+  }
 
   auto render_context = app.create_render_context(render_context_extent, config);
 
@@ -121,8 +124,7 @@ int main(int argc, const char **argv)
     auto translate = (mr::Matr4f::identity() * mr::translate(pos)).transposed();
     auto transform = (translate * mr::scale(scale_vec)) * mr::rotate(rot_axis, rot_angle);
 
-    std::cout << transform << std::endl;
-    std::cout << "\n\n";
+    // std::cout << transform << std::endl << "\n\n";
 
     scene->add_model_instance(model, transform);
   }

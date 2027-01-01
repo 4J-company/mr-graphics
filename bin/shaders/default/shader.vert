@@ -22,6 +22,7 @@ layout(location = 1) out vec3 normal;
 layout(location = 2) out vec2 texcoord;
 layout(location = 3) out flat uint materialid;
 layout(location = 4) out flat uint instance_id;
+layout(location = 6) out vec3 vertex_color;
 
 #ifdef ENABLE_CULLING_VISUALIZATION
 layout(location = 5) out flat uint visible_at_stash;
@@ -69,8 +70,10 @@ void main()
 
   mat4 transform = transpose(transforms[transform_index]);
   position = transform * vec4(InPos.xyz, 1.0);
-  normal = InNorm;
+  normal = transpose(inverse(mat3(transform))) * InNorm;
   instance_id = transform_index;
+  // glTF base color is the texture times COLOR_0
+  vertex_color = InColor.rgb;
 
   gl_Position = cam_ubo.vp * position;
   gl_Position = vec4(gl_Position.x, -gl_Position.y, gl_Position.z, gl_Position.w);
